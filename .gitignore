@@ -1,12 +1,53 @@
+# Python
 .venv/
+venv/
+env/
 __pycache__/
 **/__pycache__/
 *.pyc
+*.pyo
+*.pyd
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+*.egg-info/
+dist/
+build/
 
+# Generated datasets (DO NOT COMMIT - upload to cloud storage separately)
 out/
+data/
+datasets/
 *.npy
+*.npz
 
+# Large files
+*.png
+*.jpg
+*.jpeg
+*.zip
+*.tar
+*.tar.gz
+*.h5
+*.hdf5
+*.pt
+*.pth
+*.ckpt
 
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Temp
+tmp/
+temp/

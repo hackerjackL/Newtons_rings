@@ -3,5 +3,6 @@ Pillow
 PyYAML
 scipy
 tqdm
+alibabacloud-oss-v2
 
 
