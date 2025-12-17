@@ -1,0 +1,127 @@
+version: 1
+output_dir: out/vis512_white
+seed: 12345
+
+image:
+  height: 512
+  width: 512
+  pixel_size_m: 3.45e-6
+  bit_depth: 8
+  gamma: 1.0
+
+dataset:
+  num_train: 2000
+  num_val: 200
+  num_test: 200
+  split_policy: iid
+  save_gt_maps: false
+  save_layer: L2
+
+sampling:
+  method: sobol
+
+# 三档-C：白光（谱积分，条纹会自然“洗掉”一些，更接近真实白光照明）
+light:
+  mode: white
+  white:
+    # 每张图谱积分采样点数（越大越平滑，计算更慢；21~41 通常足够）
+    num_wavelength_samples: 21
+    # 若不在 params 里采样 fwhm，这里作为默认值
+    # 注意：真正“全带宽白光”(~200nm)会让大部分条纹消失；这里用“宽带白光/滤光片后白光”更适合训练与测量
+    # 典型“白光+滤光片/宽带LED+滤光片”的等效带宽（10~50nm）更符合你给的可视化条纹风格
+    fwhm_m: 3.0e-8
+
+camera:
+  auto_exposure: true
+  target_mean: 0.45
+  max_gain: 8.0
+
+params:
+  # 白光中心波长与带宽（每张图可随机，模拟不同白光光谱/滤光片）
+  white_center_wavelength_m:
+    min: 5.0e-7
+    max: 6.0e-7
+  white_fwhm_m:
+    min: 1.0e-8
+    max: 5.0e-8
+
+  # wavelength_m 仍保留（作为兜底/参考），白光模式会用 white_center_wavelength_m
+  wavelength_m:
+    min: 5.5e-7
+    max: 5.5e-7
+
+  refractive_index:
+    min: 1.0
+    max: 1.1
+  curvature_radius_m:
+    min: 0.02
+    max: 0.4
+  t0_m:
+    min: 0.0
+    max: 2.0e-6
+  phase_offset_rad:
+    min: 0.0
+    max: 6.283185307179586
+  # 白光有效可见度通常更低一些：这里给一个更宽区间
+  visibility:
+    min: 0.3
+    max: 1.0
+  intensity_base:
+    min: 0.05
+    max: 0.35
+  intensity_contrast:
+    min: 0.6
+    max: 1.0
+
+  illumination_gradient:
+    gx:
+      min: -0.25
+      max: 0.25
+    gy:
+      min: -0.25
+      max: 0.25
+    radial:
+      min: -0.35
+      max: 0.35
+  vignetting_strength:
+    min: 0.0
+    max: 0.6
+  blur_sigma_px:
+    min: 0.0
+    max: 2.5
+  center_offset_px:
+    max_abs: 40.0
+
+  photons_per_pixel:
+    min: 300.0
+    max: 8000.0
+  read_noise_e:
+    min: 0.0
+    max: 15.0
+  dark_offset:
+    min: 0.0
+    max: 0.08
+  saturation_level:
+    min: 0.85
+    max: 1.0
+  occlusion:
+    probability: 0.15
+    num_blobs:
+      min: 1
+      max: 5
+    radius_px:
+      min: 6
+      max: 30
+
+constraints:
+  enforce_rings_in_fov: true
+  r_px_min: 15
+  r_px_max: 250
+  m_max: 40
+  min_rings: 8
+  max_tries: 80
+  strategy: resample_R
+  # 白光下条纹更容易变少：这里先不强制 fringe_count（你确认后再加）
+  enforce_fringe_count: false
+
+

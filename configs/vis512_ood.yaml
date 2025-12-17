@@ -1,0 +1,120 @@
+version: 1
+
+# 建议：用新的输出目录，不覆盖你现有 out/_vis512
+output_dir: out/vis512_iid_train_ood_valtest
+
+seed: 12345
+
+image:
+  height: 512
+  width: 512
+  pixel_size_m: 3.45e-6
+  bit_depth: 8
+  gamma: 1.0
+
+dataset:
+  # 训练仍用 IID，验证/测试用更难的 OOD（直接引用 ood_overrides）
+  split_policy:
+    train: iid
+    val: ood
+    test: ood
+  num_train: 2000
+  num_val: 200
+  num_test: 200
+  save_gt_maps: false
+  save_layer: L2
+
+sampling:
+  method: sobol
+
+params:
+  wavelength_m:
+    min: 4.5e-7
+    max: 6.5e-7
+  refractive_index:
+    min: 1.0
+    max: 1.1
+  # 这是你 vis512 目前的“好看”范围
+  curvature_radius_m:
+    min: 0.02
+    max: 0.4
+  t0_m:
+    min: 0.0
+    max: 2.0e-6
+  phase_offset_rad:
+    min: 0.0
+    max: 6.283185307179586
+  visibility:
+    min: 0.6
+    max: 1.0
+  intensity_base:
+    min: 0.05
+    max: 0.35
+  intensity_contrast:
+    min: 0.6
+    max: 1.0
+  illumination_gradient:
+    gx:
+      min: -0.25
+      max: 0.25
+    gy:
+      min: -0.25
+      max: 0.25
+    radial:
+      min: -0.35
+      max: 0.35
+  vignetting_strength:
+    min: 0.0
+    max: 0.6
+  blur_sigma_px:
+    min: 0.0
+    max: 2.5
+  center_offset_px:
+    max_abs: 40.0
+  photons_per_pixel:
+    min: 300.0
+    max: 8000.0
+  read_noise_e:
+    min: 0.0
+    max: 15.0
+  dark_offset:
+    min: 0.0
+    max: 0.08
+  saturation_level:
+    min: 0.85
+    max: 1.0
+  occlusion:
+    probability: 0.15
+    num_blobs:
+      min: 1
+      max: 5
+    radius_px:
+      min: 6
+      max: 30
+
+constraints:
+  # 仍然保证在 512 视场内“有足够环纹”
+  enforce_rings_in_fov: true
+  r_px_min: 15
+  r_px_max: 250
+  m_max: 40
+  min_rings: 8
+  max_tries: 80
+  strategy: resample_R
+
+# 更强 OOD：更低可见度 + 更强离焦 + 更低光子数 + 更高读出噪声
+ood_overrides:
+  visibility:
+    min: 0.05
+    max: 0.5
+  blur_sigma_px:
+    min: 1.0
+    max: 4.0
+  photons_per_pixel:
+    min: 100.0
+    max: 1500.0
+  read_noise_e:
+    min: 5.0
+    max: 25.0
+
+
