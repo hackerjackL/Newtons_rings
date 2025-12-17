@@ -4,6 +4,7 @@
 
 ---
 
+School of Science, Cao, TianJin University of Commerce, AIboat project
 ### 安装
 
 建议使用虚拟环境（Conda/venv 均可），然后：
