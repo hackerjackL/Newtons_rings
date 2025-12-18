@@ -33,11 +33,12 @@ License: MIT
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from tqdm import tqdm
 
@@ -83,6 +84,23 @@ def _collect_files(
     return files
 
 
+def _ensure_dir(p: Path) -> None:
+    p.mkdir(parents=True, exist_ok=True)
+
+
+def _as_posix(p: Path) -> str:
+    return str(p).replace("\\", "/")
+
+
+def _write_csv(path: Path, fieldnames: List[str], rows: Iterable[Dict[str, Any]]) -> None:
+    _ensure_dir(path.parent)
+    with path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
+        for r in rows:
+            w.writerow(r)
+
+
 def generate_checksums(
     dataset_dir: Path,
     output_path: Optional[Path] = None,
@@ -117,6 +135,7 @@ def generate_checksums(
         "version": "1.0.0",
         "created": datetime.now(timezone.utc).isoformat(),
         "dataset_dir": str(dataset_dir).replace("\\", "/"),
+        "include_images": bool(include_images),
         "files": checksums,
         "summary": {
             "total_files": len(checksums),
@@ -135,6 +154,236 @@ def generate_checksums(
     return result
 
 
+def verify_checksums_detailed(
+    dataset_dir: Path,
+    checksum_path: Path,
+    include_images_scan: Optional[bool] = None,
+    progress: bool = True,
+) -> Dict[str, Any]:
+    """
+    Verify dataset files against saved checksums and return detailed results.
+
+    Returns:
+        Dict with keys:
+          - expected: parsed checksum JSON
+          - missing: list[str]
+          - mismatches: list[tuple(rel_path, expected_hash, actual_hash)]
+          - extra: list[str] (files present but not in expected list)
+          - ok_count: int (expected files that match)
+    """
+    with checksum_path.open("r", encoding="utf-8") as f:
+        expected = json.load(f)
+
+    expected_files: Dict[str, str] = dict(expected.get("files", {}))
+
+    # Decide scanning policy for "extra" detection
+    if include_images_scan is None:
+        include_images_scan = bool(expected.get("include_images", True))
+
+    patterns = ["labels/*.jsonl", "*.yaml", "*.json"]
+    if include_images_scan:
+        patterns.append("images/**/*.png")
+
+    scanned_files = _collect_files(dataset_dir, patterns)
+    scanned_rel = {str(p.relative_to(dataset_dir)).replace("\\", "/") for p in scanned_files}
+
+    mismatches: List[Tuple[str, str, str]] = []
+    missing: List[str] = []
+    ok_count = 0
+    actual_hashes: Dict[str, str] = {}
+
+    it = expected_files.items()
+    if progress:
+        it = tqdm(it, total=len(expected_files), desc="Verifying")
+
+    for rel_path, expected_hash in it:
+        file_path = dataset_dir / rel_path
+
+        if not file_path.exists():
+            missing.append(rel_path)
+            continue
+
+        actual_hash = _compute_sha256(file_path)
+        actual_hashes[rel_path] = actual_hash
+        if actual_hash != expected_hash:
+            mismatches.append((rel_path, expected_hash, actual_hash))
+        else:
+            ok_count += 1
+
+    extra = sorted(scanned_rel.difference(expected_files.keys()))
+    extra_hashes: Dict[str, str] = {}
+    for rel_path in extra:
+        fp = dataset_dir / rel_path
+        if fp.exists():
+            extra_hashes[rel_path] = _compute_sha256(fp)
+
+    return {
+        "expected": expected,
+        "missing": missing,
+        "mismatches": mismatches,
+        "extra": extra,
+        "actual_hashes": actual_hashes,
+        "extra_hashes": extra_hashes,
+        "ok_count": int(ok_count),
+        "expected_total": int(len(expected_files)),
+        "scan_include_images": bool(include_images_scan),
+    }
+
+
+def export_checksums_csv(
+    dataset_dir: Path,
+    checksums_json: Path,
+    result_dir: Path,
+    include_images: bool,
+) -> None:
+    """
+    Export CSV listings for generated checksums JSON.
+
+    Writes:
+      result_dir/<dataset_name>/checksums_listing(.csv|_no_images.csv)
+    """
+    payload = json.loads(checksums_json.read_text(encoding="utf-8"))
+    files = dict(payload.get("files", {}))
+
+    out_dir = result_dir / dataset_dir.name
+    _ensure_dir(out_dir)
+
+    rows: List[Dict[str, Any]] = []
+    for rel, h in files.items():
+        fp = dataset_dir / rel
+        st = fp.stat() if fp.exists() else None
+        rows.append(
+            {
+                "rel_path": rel,
+                "sha256": h,
+                "size_bytes": (st.st_size if st else ""),
+                "mtime": (datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat() if st else ""),
+                "abs_path": (_as_posix(fp.resolve()) if fp.exists() else _as_posix(fp)),
+            }
+        )
+
+    _write_csv(
+        out_dir / ("checksums_listing_no_images.csv" if not include_images else "checksums_listing.csv"),
+        ["rel_path", "sha256", "size_bytes", "mtime", "abs_path"],
+        rows,
+    )
+
+
+def export_verify_csv(
+    dataset_dir: Path,
+    checksums_json: Path,
+    result_dir: Path,
+) -> None:
+    """
+    Verify checksums and export CSV status tables.
+
+    Writes:
+      result_dir/<dataset_name>/checksums_verify.csv
+      result_dir/<dataset_name>/checksums_verify_summary.csv
+    """
+    out_dir = result_dir / dataset_dir.name
+    _ensure_dir(out_dir)
+
+    detail = verify_checksums_detailed(dataset_dir, checksums_json, include_images_scan=None, progress=True)
+    expected = detail["expected"]
+    missing = set(detail["missing"])
+    mismatch_map = {p: (exp, act) for (p, exp, act) in detail["mismatches"]}
+    extra = set(detail["extra"])
+    actual_hashes = dict(detail.get("actual_hashes", {}))
+    extra_hashes = dict(detail.get("extra_hashes", {}))
+
+    rows: List[Dict[str, Any]] = []
+
+    for rel, exp_hash in dict(expected.get("files", {})).items():
+        fp = dataset_dir / rel
+        if rel in missing:
+            rows.append(
+                {
+                    "status": "missing",
+                    "rel_path": rel,
+                    "expected_sha256": exp_hash,
+                    "actual_sha256": "",
+                    "size_bytes": "",
+                    "mtime": "",
+                    "abs_path": _as_posix(fp),
+                }
+            )
+            continue
+
+        st = fp.stat() if fp.exists() else None
+        if rel in mismatch_map:
+            exp, act = mismatch_map[rel]
+            rows.append(
+                {
+                    "status": "mismatch",
+                    "rel_path": rel,
+                    "expected_sha256": exp,
+                    "actual_sha256": act,
+                    "size_bytes": (st.st_size if st else ""),
+                    "mtime": (datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat() if st else ""),
+                    "abs_path": (_as_posix(fp.resolve()) if fp.exists() else _as_posix(fp)),
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "status": "ok",
+                    "rel_path": rel,
+                    "expected_sha256": exp_hash,
+                    "actual_sha256": actual_hashes.get(rel, ""),
+                    "size_bytes": (st.st_size if st else ""),
+                    "mtime": (datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat() if st else ""),
+                    "abs_path": (_as_posix(fp.resolve()) if fp.exists() else _as_posix(fp)),
+                }
+            )
+
+    for rel in sorted(extra):
+        fp = dataset_dir / rel
+        st = fp.stat() if fp.exists() else None
+        rows.append(
+            {
+                "status": "extra",
+                "rel_path": rel,
+                "expected_sha256": "",
+                "actual_sha256": extra_hashes.get(rel, ""),
+                "size_bytes": (st.st_size if st else ""),
+                "mtime": (datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat() if st else ""),
+                "abs_path": (_as_posix(fp.resolve()) if fp.exists() else _as_posix(fp)),
+            }
+        )
+
+    prio = {"mismatch": 0, "missing": 1, "extra": 2, "ok": 3}
+    rows.sort(key=lambda r: (prio.get(str(r["status"]), 9), str(r["rel_path"])))
+
+    _write_csv(
+        out_dir / "checksums_verify.csv",
+        ["status", "rel_path", "expected_sha256", "actual_sha256", "size_bytes", "mtime", "abs_path"],
+        rows,
+    )
+
+    n_total = len(rows)
+    n_ok = sum(1 for r in rows if r["status"] == "ok")
+    n_mis = sum(1 for r in rows if r["status"] == "mismatch")
+    n_missing = sum(1 for r in rows if r["status"] == "missing")
+    n_extra = sum(1 for r in rows if r["status"] == "extra")
+    _write_csv(
+        out_dir / "checksums_verify_summary.csv",
+        ["dataset", "checksums_json", "total_rows", "ok", "mismatch", "missing", "extra", "include_images"],
+        [
+            {
+                "dataset": _as_posix(dataset_dir),
+                "checksums_json": _as_posix(checksums_json),
+                "total_rows": n_total,
+                "ok": n_ok,
+                "mismatch": n_mis,
+                "missing": n_missing,
+                "extra": n_extra,
+                "include_images": expected.get("include_images", ""),
+            }
+        ],
+    )
+
+
 def verify_checksums(
     dataset_dir: Path,
     checksum_path: Path,
@@ -145,24 +394,10 @@ def verify_checksums(
     Returns:
         True if all checksums match, False otherwise
     """
-    with checksum_path.open("r", encoding="utf-8") as f:
-        expected = json.load(f)
-    
-    expected_files = expected.get("files", {})
-    
-    mismatches = []
-    missing = []
-    
-    for rel_path, expected_hash in tqdm(expected_files.items(), desc="Verifying"):
-        file_path = dataset_dir / rel_path
-        
-        if not file_path.exists():
-            missing.append(rel_path)
-            continue
-        
-        actual_hash = _compute_sha256(file_path)
-        if actual_hash != expected_hash:
-            mismatches.append((rel_path, expected_hash, actual_hash))
+    res = verify_checksums_detailed(dataset_dir, checksum_path, include_images_scan=None, progress=True)
+    missing = res["missing"]
+    mismatches = res["mismatches"]
+    expected_files = res["expected"].get("files", {})
     
     # Report results
     if missing:
@@ -193,8 +428,12 @@ def main():
         description="Dataset Checksum and Versioning Tool"
     )
     parser.add_argument(
-        "--dataset_dir", type=str, required=True,
-        help="Path to dataset directory"
+        "--dataset_dir", type=str, default=None,
+        help="Path to dataset directory (single dataset)."
+    )
+    parser.add_argument(
+        "--datasets", nargs="+", default=None,
+        help="Multiple dataset directories (batch mode)."
     )
     parser.add_argument(
         "--output", type=str, default=None,
@@ -208,22 +447,53 @@ def main():
         "--no-images", action="store_true",
         help="Skip image files (faster, labels-only verification)"
     )
+    parser.add_argument(
+        "--result_dir", type=str, default=None,
+        help="If set, export CSV reports under this directory (e.g., result/checksum)."
+    )
     args = parser.parse_args()
-    
-    dataset_dir = Path(args.dataset_dir)
-    
+
+    if args.datasets is None and args.dataset_dir is None:
+        raise SystemExit("Please provide --dataset_dir or --datasets")
+
+    dataset_dirs = [Path(p) for p in (args.datasets if args.datasets else [args.dataset_dir])]
+    result_dir = Path(args.result_dir) if args.result_dir else None
+
+    # batch verify returns non-zero if any dataset fails
+    any_failed = False
+
+    for dataset_dir in dataset_dirs:
+        if args.verify:
+            # Verification mode
+            # If args.verify looks like a plain filename, treat it as relative to dataset_dir
+            vp = Path(args.verify)
+            if vp.is_absolute() or vp.exists():
+                checksum_path = vp
+            else:
+                checksum_path = dataset_dir / args.verify
+            ok = verify_checksums(dataset_dir, checksum_path)
+            if not ok:
+                any_failed = True
+            if result_dir:
+                export_verify_csv(dataset_dir, checksum_path, result_dir=result_dir)
+        else:
+            # Generation mode
+            output_path = Path(args.output) if args.output else (dataset_dir / "checksums.json")
+            generate_checksums(
+                dataset_dir,
+                output_path=output_path,
+                include_images=not args.no_images,
+            )
+            if result_dir:
+                export_checksums_csv(
+                    dataset_dir=dataset_dir,
+                    checksums_json=output_path,
+                    result_dir=result_dir,
+                    include_images=not args.no_images,
+                )
+
     if args.verify:
-        # Verification mode
-        success = verify_checksums(dataset_dir, Path(args.verify))
-        raise SystemExit(0 if success else 1)
-    else:
-        # Generation mode
-        output_path = Path(args.output) if args.output else (dataset_dir / "checksums.json")
-        generate_checksums(
-            dataset_dir,
-            output_path=output_path,
-            include_images=not args.no_images,
-        )
+        raise SystemExit(1 if any_failed else 0)
 
 
 if __name__ == "__main__":

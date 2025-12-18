@@ -28,12 +28,25 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks
+
+
+def _append_jsonl(path: Path, obj: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def _overwrite_jsonl(path: Path, objs: List[Dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        for obj in objs:
+            f.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
 
 def _iter_jsonl(path: Path):
@@ -224,6 +237,21 @@ def main() -> None:
         help="Verification mode: 'image' (non-self-proving) or 'analytic' (self-proving)"
     )
     parser.add_argument(
+        "--output_jsonl", type=str, default=None,
+        help=(
+            "Optional path to save per-sample verification results as JSONL. "
+            "If not set, defaults to DATASET_DIR/images/<split>/physics_verify_<mode>.jsonl"
+        )
+    )
+    parser.add_argument(
+        "--no_save_jsonl", action="store_true",
+        help="Disable saving JSONL results (default is to save)."
+    )
+    parser.add_argument(
+        "--append_jsonl", action="store_true",
+        help="Append to output JSONL instead of overwriting (default: overwrite)."
+    )
+    parser.add_argument(
         "--max_items", type=int, default=500,
         help="Maximum number of samples to verify (for speed)"
     )
@@ -262,6 +290,7 @@ def main() -> None:
     args = parser.parse_args()
 
     labels_path = Path(args.labels)
+    split = labels_path.stem  # labels/train.jsonl -> "train"
     items = []
     for i, obj in enumerate(_iter_jsonl(labels_path)):
         items.append(obj)
@@ -274,7 +303,16 @@ def main() -> None:
     r2_list = []
     rel_err_list = []
     ring_count_list = []
+    per_item_records: List[Dict[str, Any]] = []
     dataset_root = labels_path.parent.parent
+
+    save_jsonl = not bool(args.no_save_jsonl)
+    output_jsonl: Optional[Path]
+    if args.output_jsonl:
+        output_jsonl = Path(args.output_jsonl)
+    else:
+        # Save next to the images of this split for easy inspection
+        output_jsonl = dataset_root / "images" / split / f"physics_verify_{args.mode}.jsonl"
 
     for obj in items:
         sp = obj["sim_params"]
@@ -282,6 +320,9 @@ def main() -> None:
         R_true = float(sp["curvature_radius_m"])
         n = float(sp["refractive_index"])
         pixel_size_m = float(sp.get("pixel_size_m", np.nan))
+
+        img_path: Optional[Path] = None
+        num_rings_detected: Optional[int] = None
 
         if args.mode == "analytic":
             # Use ground truth ring radii from labels
@@ -314,7 +355,8 @@ def main() -> None:
                 peak_distance=int(args.peak_distance),
             )
             
-            ring_count_list.append(int(len(radii)))
+            num_rings_detected = int(len(radii))
+            ring_count_list.append(num_rings_detected)
             
             if len(radii) < 5:
                 # Too few rings for reliable fitting
@@ -323,24 +365,57 @@ def main() -> None:
             radii_fit = radii[: int(min(len(radii), int(args.k_fit)))]
             slope_px2, r2 = _fit_r2_k(radii_fit)
 
+        R_est: Optional[float] = None
+        rel_err: Optional[float] = None
+
         if not np.isfinite(pixel_size_m) or pixel_size_m <= 0:
             print("[Warning] Missing pixel_size_m, skipping R error statistics.", file=sys.stderr)
-            r2_list.append(r2)
-            continue
-
-        # Estimate R from fitted slope
-        # r² = (m × λ × R) / n => slope_m² = λ × R / n => R = slope_m² × n / λ
-        slope_m2 = slope_px2 * (pixel_size_m ** 2)
-        R_est = slope_m2 * n / max(lam, 1e-12)
-        rel_err = abs(R_est - R_true) / max(R_true, 1e-12)
+        else:
+            # Estimate R from fitted slope
+            # r² = (m × λ × R) / n => slope_m² = λ × R / n => R = slope_m² × n / λ
+            slope_m2 = slope_px2 * (pixel_size_m ** 2)
+            R_est = float(slope_m2 * n / max(lam, 1e-12))
+            rel_err = float(abs(R_est - R_true) / max(R_true, 1e-12))
+            rel_err_list.append(rel_err)
 
         r2_list.append(r2)
-        rel_err_list.append(rel_err)
+
+        # Record per-sample result for JSONL
+        rec = {
+            "type": "item",
+            "mode": str(args.mode),
+            "labels": str(labels_path).replace("\\", "/"),
+            "dataset_root": str(dataset_root).replace("\\", "/"),
+            "split": str(obj.get("split", split)),
+            "index": int(obj.get("index", -1)),
+            "image": str(obj.get("image", "")),
+            "image_abs": str(img_path).replace("\\", "/") if img_path else None,
+            "r2": float(r2),
+            "slope_px2": float(slope_px2),
+            "pixel_size_m": float(pixel_size_m) if np.isfinite(pixel_size_m) else None,
+            "wavelength_m": float(lam),
+            "refractive_index": float(n),
+            "R_true_m": float(R_true),
+            "R_est_m": R_est,
+            "R_rel_err": rel_err,
+            "num_rings_detected": num_rings_detected,
+            "k_fit": int(args.k_fit) if args.mode == "image" else None,
+            "r_min": int(args.r_min) if args.mode == "image" else None,
+            "r_max": int(args.r_max) if args.mode == "image" else None,
+            "smooth_sigma": float(args.smooth_sigma) if args.mode == "image" else None,
+            "bg_sigma": float(args.bg_sigma) if args.mode == "image" else None,
+            "prominence": float(args.prominence) if args.mode == "image" else None,
+            "peak_distance": int(args.peak_distance) if args.mode == "image" else None,
+        }
+        per_item_records.append(rec)
 
     # Print summary statistics
     r2_arr = np.array(r2_list, dtype=np.float64)
-    print(f"[PhysicsCheck] mode={args.mode}  used={len(r2_arr)}/{len(items)}  "
-          f"r2_mean={r2_arr.mean():.6f}  r2_min={r2_arr.min():.6f}")
+    if len(r2_arr) == 0:
+        print(f"[PhysicsCheck] mode={args.mode}  used=0/{len(items)}  (no valid fits)")
+    else:
+        print(f"[PhysicsCheck] mode={args.mode}  used={len(r2_arr)}/{len(items)}  "
+              f"r2_mean={r2_arr.mean():.6f}  r2_min={r2_arr.min():.6f}")
     
     if rel_err_list:
         e = np.array(rel_err_list, dtype=np.float64)
@@ -354,6 +429,54 @@ def main() -> None:
         print(f"[FringeCount] items={len(rc)}  mean={rc.mean():.2f}  "
               f"p10={np.quantile(rc, 0.10):.0f}  p50={np.quantile(rc, 0.50):.0f}  "
               f"p90={np.quantile(rc, 0.90):.0f}  min={rc.min()}  max={rc.max()}")
+
+    # Save JSONL outputs (default: enabled)
+    if save_jsonl and output_jsonl:
+        summary: Dict[str, Any] = {
+            "type": "summary",
+            "mode": str(args.mode),
+            "labels": str(labels_path).replace("\\", "/"),
+            "dataset_root": str(dataset_root).replace("\\", "/"),
+            "split": split,
+            "max_items": int(args.max_items),
+            "used": int(len(r2_list)),
+            "total_scanned": int(len(items)),
+            "r2_mean": float(r2_arr.mean()) if len(r2_arr) else None,
+            "r2_min": float(r2_arr.min()) if len(r2_arr) else None,
+        }
+        if rel_err_list:
+            e = np.array(rel_err_list, dtype=np.float64)
+            summary.update(
+                {
+                    "R_rel_err_mean": float(e.mean()),
+                    "R_rel_err_p50": float(np.quantile(e, 0.50)),
+                    "R_rel_err_p95": float(np.quantile(e, 0.95)),
+                    "R_rel_err_max": float(e.max()),
+                    "R_rel_err_n": int(len(e)),
+                }
+            )
+        if args.mode == "image" and ring_count_list:
+            rc = np.array(ring_count_list, dtype=np.int32)
+            summary.update(
+                {
+                    "num_rings_detected_mean": float(rc.mean()),
+                    "num_rings_detected_p10": float(np.quantile(rc, 0.10)),
+                    "num_rings_detected_p50": float(np.quantile(rc, 0.50)),
+                    "num_rings_detected_p90": float(np.quantile(rc, 0.90)),
+                    "num_rings_detected_min": int(rc.min()),
+                    "num_rings_detected_max": int(rc.max()),
+                    "num_rings_detected_n": int(len(rc)),
+                }
+            )
+
+        if args.append_jsonl:
+            for rec in per_item_records:
+                _append_jsonl(output_jsonl, rec)
+            _append_jsonl(output_jsonl, summary)
+        else:
+            _overwrite_jsonl(output_jsonl, per_item_records + [summary])
+
+        print(f"[Saved] {len(per_item_records)} items + summary -> {str(output_jsonl).replace('\\', '/')}")
 
 
 if __name__ == "__main__":
