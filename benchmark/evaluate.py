@@ -47,6 +47,7 @@ class GroundTruth:
     camera_sensor: str   # none / bayer
     camera_cfa_pattern: str  # RGGB/BGGR/GRBG/GBRG/none
     policy: str          # iid / ood / unknown
+    gt_ring_radii_px: Optional[List[float]]  # optional T3 GT (first K radii)
 
 
 def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
@@ -56,6 +57,10 @@ def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
     
     for obj in _iter_jsonl(labels_path):
         sp = obj["sim_params"]
+        # T3 GT ring radii (px): use the analytic list stored in labels
+        rr = obj.get("ring_radii_px", {}) or {}
+        rings = rr.get("rings", []) if isinstance(rr, dict) else []
+        gt_radii = [float(x.get("r_px")) for x in rings if isinstance(x, dict) and "r_px" in x]
         # Spectrum id (v3): stored in sim_params.light_spectrum_meta
         ls = sp.get("light_spectrum_meta", {}) if isinstance(sp, dict) else {}
         if isinstance(ls, dict):
@@ -84,6 +89,7 @@ def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
             camera_sensor=str(sp.get("camera_sensor", "none")),
             camera_cfa_pattern=str(sp.get("camera_cfa_pattern", "none")),
             policy=str(obj.get("policy", "unknown")),
+            gt_ring_radii_px=gt_radii,
         )
         result[gt.index] = gt
     
@@ -138,6 +144,9 @@ def _evaluate_group(
     """
     rel_errors = []
     center_errors = []
+    ring_mae = []
+    ring_count_pred = []
+    ring_count_gt = []
     missing = 0
     
     for gt in ground_truths:
@@ -156,12 +165,29 @@ def _evaluate_group(
         y_pred = float(pred["pred_center_y_px"])
         center_err = np.hypot(x_pred - gt.x0_px, y_pred - gt.y0_px)
         center_errors.append(center_err)
+
+        # T3: ring radii sequence error (if provided)
+        if "pred_ring_radii_px" in pred and gt.gt_ring_radii_px is not None:
+            pr = pred.get("pred_ring_radii_px", None)
+            if isinstance(pr, list) and pr and gt.gt_ring_radii_px:
+                pred_r = np.array([float(x) for x in pr], dtype=np.float64)
+                gt_r = np.array([float(x) for x in gt.gt_ring_radii_px], dtype=np.float64)
+                k = int(min(pred_r.size, gt_r.size))
+                if k > 0:
+                    ring_mae.append(float(np.mean(np.abs(pred_r[:k] - gt_r[:k]))))
+                    ring_count_pred.append(int(pred_r.size))
+                    ring_count_gt.append(int(gt_r.size))
     
-    return {
+    out = {
         "missing": int(missing),
         "R_rel_err": _compute_summary_stats(np.array(rel_errors, dtype=np.float64)),
         "center_px_err": _compute_summary_stats(np.array(center_errors, dtype=np.float64)),
     }
+    if ring_mae:
+        out["ring_radii_px_mae"] = _compute_summary_stats(np.array(ring_mae, dtype=np.float64))
+        out["ring_count_pred"] = _compute_summary_stats(np.array(ring_count_pred, dtype=np.float64))
+        out["ring_count_gt"] = _compute_summary_stats(np.array(ring_count_gt, dtype=np.float64))
+    return out
 
 
 def main() -> None:
@@ -190,7 +216,16 @@ def main() -> None:
     pred_dir = Path(args.pred_dir) if args.pred_dir else None
     pred_file = Path(args.pred_file) if args.pred_file else None
 
-    splits = ["train", "val", "test"]
+    # Prefer manifest.json if present (supports v3 named_splits)
+    manifest_path = dataset_dir / "manifest.json"
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            splits = list((manifest.get("splits", {}) or {}).keys())
+        except Exception:
+            splits = ["train", "val", "test"]
+    else:
+        splits = ["train", "val", "test"]
     report = {
         "dataset_dir": str(dataset_dir).replace("\\", "/"),
         "splits": {}

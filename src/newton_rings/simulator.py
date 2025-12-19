@@ -345,6 +345,69 @@ def _apply_camera_noise(
     return _safe_clip01(shot)
 
 
+def _apply_sensor_physics_dn(
+    img01: np.ndarray,
+    rng: np.random.Generator,
+    exposure_e_at_1: float,
+    read_noise_e: float,
+    dark_offset_frac: float,
+    full_well_e: float,
+    saturation_level: float,
+    gain_e_per_dn: float,
+    black_level_dn: float,
+    adc_bit_depth: int,
+) -> np.ndarray:
+    """
+    Sensor physics chain producing raw DN (quantized).
+
+    Pipeline (physically interpretable):
+      linear img01 -> electrons -> shot noise -> read noise -> saturation -> DN -> black level -> ADC quantize
+
+    Args:
+        img01: normalized irradiance in [0,1]
+        exposure_e_at_1: expected electrons when img01=1.0 (effective exposure)
+        dark_offset_frac: additive offset as a fraction of saturation electrons
+        full_well_e: full well capacity (electrons)
+        gain_e_per_dn: conversion gain (e-/DN)
+        black_level_dn: black level (DN)
+        adc_bit_depth: ADC bits (e.g., 10/12/14/16)
+    """
+    img01 = _safe_clip01(img01.astype(np.float64, copy=False))
+    adc_bit_depth = int(np.clip(int(adc_bit_depth), 8, 16))
+    max_dn = float((2**adc_bit_depth) - 1)
+
+    gain = float(max(gain_e_per_dn, 1e-6))
+    fw = float(max(full_well_e, 1.0))
+    sat_e = fw * float(np.clip(saturation_level, 0.0, 1.0))
+    sat_e = float(max(sat_e, 1.0))
+
+    # Map normalized signal to electrons (effective exposure)
+    exp_e = float(max(exposure_e_at_1, 1.0))
+    e_mean = img01 * exp_e
+
+    # Add dark/bias offset in electrons (fraction of saturation)
+    e_mean = e_mean + float(np.clip(dark_offset_frac, 0.0, 1.0)) * sat_e
+    e_mean = np.clip(e_mean, 0.0, sat_e)
+
+    # Shot noise (Poisson in electrons)
+    e_noisy = rng.poisson(lam=np.clip(e_mean, 0.0, 1e12)).astype(np.float64)
+
+    # Read noise (Gaussian in electrons)
+    rn = float(max(read_noise_e, 0.0))
+    if rn > 0:
+        e_noisy = e_noisy + rng.normal(loc=0.0, scale=rn, size=e_noisy.shape)
+
+    # Saturation (full well)
+    e_noisy = np.clip(e_noisy, 0.0, sat_e)
+
+    # Convert to DN and add black level
+    dn = e_noisy / gain + float(black_level_dn)
+
+    # ADC quantize and clamp
+    dn_q = np.clip(np.round(dn), 0.0, max_dn).astype(np.uint16)
+    return dn_q
+
+
 def _to_uint(img01: np.ndarray, bit_depth: int, gamma: float) -> np.ndarray:
     """
     Convert [0,1] float image to unsigned integer.
@@ -494,27 +557,30 @@ class NewtonRingsSimulator:
             profile = str(params.get("camera_rgb_profile", "generic_rgb_v1"))
             Q = get_camera_rgb_response(profile=profile, wavelengths_m=wl)  # (3,N)
 
-            # Per-channel spectral weights: w_c(λ) ∝ S(λ)·Q_c(λ), normalized per channel
-            w_raw = Q * w_s.reshape(1, -1)
-            w_norm = w_raw / (np.sum(w_raw, axis=1, keepdims=True) + 1e-12)  # (3,N)
+            # No per-channel normalization: preserve color cast from QE at given spectrum
+            w_raw = (Q * w_s.reshape(1, -1)).astype(np.float64)  # (3,N)
+            g_c = np.sum(w_raw, axis=1)
+            g_max = float(np.max(g_c)) if float(np.max(g_c)) > 0 else 1.0
 
-            cos_acc = np.zeros((3, h, w), dtype=np.float64)
+            z = np.zeros((3, h, w), dtype=np.complex128)
             for i_lam in range(wl.shape[0]):
                 lam_i = float(wl[i_lam])
                 phi_i = phase_coeff / max(lam_i, 1e-12) + phi0
-                c = np.cos(phi_i)  # (h,w)
-                cos_acc += w_norm[:, i_lam].reshape(3, 1, 1) * c.reshape(1, h, w)
+                z += w_raw[:, i_lam].reshape(3, 1, 1) * np.exp(1j * phi_i).reshape(1, h, w)
 
-            I_ideal = base + contrast * (0.5 + 0.5 * V * cos_acc)  # (3,h,w)
-            I_ideal = _safe_clip01(I_ideal).transpose(1, 2, 0)  # (h,w,3)
+            a = (z / (g_c.reshape(3, 1, 1) + 1e-12)).real
+            I01 = base + contrast * (0.5 + 0.5 * V * a)
+            I01 = _safe_clip01(I01)
+            I_ideal = (I01 * (g_c.reshape(3, 1, 1) / g_max)).transpose(1, 2, 0)
+            I_ideal = _safe_clip01(I_ideal)
             phi = phase_coeff / max(wl_ref, 1e-12) + phi0
         else:
             # Grayscale intensity measurement (spectral integration for white)
-            cos_acc = np.zeros((h, w), dtype=np.float64)
+            z = np.zeros((h, w), dtype=np.complex128)
             for lam_i, wi in zip(wl, w_s):
                 phi_i = phase_coeff / max(float(lam_i), 1e-12) + phi0
-                cos_acc += float(wi) * np.cos(phi_i)
-            I_ideal = base + contrast * (0.5 + 0.5 * V * cos_acc)
+                z += float(wi) * np.exp(1j * phi_i)
+            I_ideal = base + contrast * (0.5 + 0.5 * V * z.real)
             I_ideal = _safe_clip01(I_ideal)
             phi = phase_coeff / max(wl_ref, 1e-12) + phi0
 
@@ -689,23 +755,34 @@ class NewtonRingsSimulator:
 
         # --- Camera QE (RGB response) ---
         rgb_cfg = params.get("camera_rgb_cfg", None) or {"profile": str(params.get("camera_rgb_profile", "generic_rgb_v1"))}
+        # v31-2: QE calibration semantics (absolute/relative_shape/per_channel_norm)
+        if "qe_calibration_mode" not in rgb_cfg:
+            rgb_cfg = dict(rgb_cfg)
+            rgb_cfg["qe_calibration_mode"] = str(params.get("qe_calibration_mode", "absolute"))
         cam_resp = build_camera_response(rgb_cfg=rgb_cfg, wavelengths_m=wl)
         Q = cam_resp.response_rgb  # (3,N)
 
-        # Spectral weights per channel: w_c(λ) ∝ SPD(λ)·QE_c(λ)
-        w_raw = Q * w_s.reshape(1, -1)
-        w_norm = w_raw / (np.sum(w_raw, axis=1, keepdims=True) + 1e-12)
+        # Spectral weights per channel: w_c(λ) = SPD(λ)·QE_c(λ) (NO per-channel normalization)
+        # Why: per-channel normalization artificially removes color cast and makes RGB look grayscale.
+        w_raw = (Q * w_s.reshape(1, -1)).astype(np.float64)  # (3,N)
+        g_c = np.sum(w_raw, axis=1)  # (3,), channel DC gains
+        g_max = float(np.max(g_c)) if float(np.max(g_c)) > 0 else 1.0
 
-        # Complex spectral integral (Re used for intensity; partial coherence naturally reduces contrast)
-        cos_acc = np.zeros((3, h, w), dtype=np.float64)
+        # Complex spectral integral: sum w(λ) * exp(i*phi(λ))
+        # Partial coherence naturally reduces |sum| at large OPD, washing out high-order fringes.
+        z = np.zeros((3, h, w), dtype=np.complex128)
         for i_lam in range(wl.shape[0]):
             lam_i = float(wl[i_lam])
             phi_i = phase_coeff / max(lam_i, 1e-12) + phi0
-            c = np.cos(phi_i)
-            cos_acc += w_norm[:, i_lam].reshape(3, 1, 1) * c.reshape(1, h, w)
+            z += w_raw[:, i_lam].reshape(3, 1, 1) * np.exp(1j * phi_i).reshape(1, h, w)
 
-        I_linear = base + contrast * (0.5 + 0.5 * V * cos_acc)  # (3,h,w)
-        I_linear = _safe_clip01(I_linear).transpose(1, 2, 0)  # (h,w,3)
+        # Convert to intensity in [0,1] with coherence-aware contrast, then apply channel gains.
+        # Normalize by DC gain per channel for contrast term stability, but keep absolute gain via g_c/g_max.
+        a = (z / (g_c.reshape(3, 1, 1) + 1e-12)).real  # in [-1,1], magnitude reduced by coherence
+        I01 = base + contrast * (0.5 + 0.5 * V * a)  # (3,h,w)
+        I01 = _safe_clip01(I01)
+        I_linear = (I01 * (g_c.reshape(3, 1, 1) / g_max)).transpose(1, 2, 0)  # (h,w,3)
+        I_linear = _safe_clip01(I_linear)
 
         # --- L1 imaging chain (illumination + PSF) ---
         if layer.upper() in ("L1", "L2"):
@@ -742,6 +819,13 @@ class NewtonRingsSimulator:
             pattern = str(params.get("camera_cfa_pattern", "RGGB"))
             demosaic = str(params.get("camera_demosaic", "bilinear")).lower()
 
+            # Sensor physical parameters (Step A)
+            adc_bits = int(params.get("raw_bit_depth", params.get("adc_bit_depth", 12)))
+            black_level_dn = float(params.get("black_level_dn", 64.0 if adc_bits <= 12 else 256.0))
+            gain_e_per_dn = float(params.get("gain_e_per_dn", 1.0))
+            full_well_e = float(params.get("full_well_e", (2**adc_bits - 1) * gain_e_per_dn))
+            raw_pack_16bit = bool(params.get("raw_pack_16bit", True))
+
             # FPN (instance-level)
             fpn_enable = bool(params.get("fpn_enable", False))
             instance_id = int(params.get("camera_instance_id", 0))
@@ -764,28 +848,50 @@ class NewtonRingsSimulator:
                 mosaic = _rgb_to_bayer_mosaic(I_linear, pattern=pattern)
                 mosaic = apply_fpn(mosaic, fpn=fpn)  # PRNU/DSNU at sensor plane
 
-                mosaic = _apply_camera_noise(
+                # Step A: produce quantized raw DN with physical unit chain
+                dn_q = _apply_sensor_physics_dn(
                     mosaic,
                     rng=rng,
-                    photons_per_pixel=float(params.get("photons_per_pixel", 1000.0)),
+                    exposure_e_at_1=float(params.get("photons_per_pixel", 1000.0)),
                     read_noise_e=float(params.get("read_noise_e", 0.0)),
-                    dark_offset=float(params.get("dark_offset", 0.0)),
+                    dark_offset_frac=float(params.get("dark_offset", 0.0)),
+                    full_well_e=full_well_e,
                     saturation_level=float(params.get("saturation_level", 1.0)),
+                    gain_e_per_dn=gain_e_per_dn,
+                    black_level_dn=black_level_dn,
+                    adc_bit_depth=adc_bits,
                 )
 
                 # RAW track (quantized mosaic)
                 if "raw" in tracks:
-                    raw_bit_depth = int(params.get("raw_bit_depth", 12))
-                    raw_uint = _to_uint(mosaic, bit_depth=min(16, max(8, raw_bit_depth)), gamma=1.0)
-                    if raw_uint.dtype != np.uint16:
-                        raw_uint = raw_uint.astype(np.uint16)
+                    # Optionally pack N-bit DN into 16-bit for visualization (left shift).
+                    shift = int(max(0, 16 - int(adc_bits)))
+                    raw_uint = dn_q.astype(np.uint16)
+                    if raw_pack_16bit and shift > 0:
+                        raw_uint = (raw_uint << shift).astype(np.uint16)
                     outputs["raw"] = raw_uint
+                    outputs.setdefault("_meta", {})
+                    if isinstance(outputs["_meta"], dict):
+                        outputs["_meta"]["raw_adc_bit_depth"] = int(adc_bits)
+                        outputs["_meta"]["raw_black_level_dn"] = float(black_level_dn)
+                        outputs["_meta"]["raw_gain_e_per_dn"] = float(gain_e_per_dn)
+                        outputs["_meta"]["raw_full_well_e"] = float(full_well_e)
+                        outputs["_meta"]["raw_pack_16bit"] = bool(raw_pack_16bit)
+                        outputs["_meta"]["raw_pack_shift"] = int(shift)
 
                 # Demosaic to linear RGB for ISP
+                # Convert DN back to linear [0,1] for ISP (subtract black level, scale by saturation electrons)
+                dn_lin = dn_q.astype(np.float64) - float(black_level_dn)
+                dn_lin = np.clip(dn_lin, 0.0, float((2**adc_bits) - 1))
+                e_lin = dn_lin * float(max(gain_e_per_dn, 1e-6))
+                sat_e = float(max(full_well_e, 1.0)) * float(np.clip(float(params.get("saturation_level", 1.0)), 0.0, 1.0))
+                sat_e = float(max(sat_e, 1.0))
+                mosaic01 = np.clip(e_lin / sat_e, 0.0, 1.0)
+
                 if demosaic in ("bilinear", "linear"):
-                    rgb_lin = _demosaic_bilinear(mosaic, pattern=pattern)
+                    rgb_lin = _demosaic_bilinear(mosaic01, pattern=pattern)
                 else:
-                    rgb_lin = _demosaic_bilinear(mosaic, pattern=pattern)
+                    rgb_lin = _demosaic_bilinear(mosaic01, pattern=pattern)
             else:
                 # Non-Bayer sensor: treat as linear RGB + per-channel noise
                 rgb_lin = _apply_camera_noise(
@@ -849,6 +955,7 @@ class NewtonRingsSimulator:
                     "camera_response_id": cam_resp.profile_id,
                     "camera_response_source": cam_resp.source,
                     "camera_response_sha256": cam_resp.sha256,
+                    "qe_calibration_mode": str(rgb_cfg.get("qe_calibration_mode", "absolute")),
                 }
             )
 

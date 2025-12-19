@@ -1,0 +1,225 @@
+version: 3
+output_dir: out/vis512_v3_multidomain
+seed: 12345
+
+image:
+  height: 512
+  width: 512
+  pixel_size_m: 3.45e-6
+  bit_depth: 8
+  gamma: 1.0
+
+dataset:
+  # v3 paired tracks
+  tracks: [raw, srgb]
+  # v3: explicit multi-domain test splits (counts per split)
+  named_splits:
+    train: 2000
+    val: 200
+    test_iid: 200
+    test_ood_light: 200
+    test_ood_cam: 200
+    test_ood_optics: 200
+    test_ood_isp: 200
+    test_ood_sensor_instance: 200
+  split_policy:
+    train: iid
+    val: iid
+    test_iid: iid
+    test_ood_light: ood
+    test_ood_cam: ood
+    test_ood_optics: ood
+    test_ood_isp: ood
+    test_ood_sensor_instance: ood
+  # v3: per-split overrides for semantic OOD
+  split_overrides:
+    test_ood_light:
+      light:
+        mode: spd
+        spd:
+          id: halogen_warm_like
+          grid:
+            wl_min_m: 4.0e-7
+            wl_max_m: 7.0e-7
+        spectral_num_samples: 41
+    test_ood_cam:
+      camera:
+        rgb:
+          profile: [camB_family_v1, camC_family_v1]
+    test_ood_optics:
+      optics:
+        psf_model: gaussian
+        airy_first_zero_px: 2.8
+    test_ood_isp:
+      camera:
+        isp:
+          enable: true
+          tone_curve: filmic
+          gamma: 2.2
+          sharpen_sigma_px: 1.0
+          sharpen_amount: 0.4
+          jpeg_roundtrip: true
+          jpeg_quality: 70
+    test_ood_sensor_instance:
+      camera:
+        instances:
+          # 让该 split 只从“未在 train/val/test_iid 出现过”的实例采样
+          split_instance_ids:
+            test_ood_sensor_instance: [6, 7]
+
+  save_gt_maps: false
+  save_layer: L2
+
+sampling:
+  method: sobol
+
+light:
+  # IID：窄带随机 λ（可测性强）
+  mode: narrowband
+
+optics:
+  psf_model: airy
+  airy_first_zero_px: 2.2
+
+camera:
+  mode: rgb
+  auto_exposure: true
+  target_mean: 0.45
+  max_gain: 8.0
+  raw_bit_depth: 12
+  rgb:
+    profile: camA_family_v1
+    apply_wb: true
+    wb_rgb: [1.0, 1.0, 1.0]
+    apply_ccm: false
+    sensor: bayer
+    cfa_pattern: RGGB
+    demosaic: bilinear
+  isp:
+    enable: true
+    tone_curve: gamma
+    gamma: 2.2
+    sharpen_sigma_px: 0.6
+    sharpen_amount: 0.25
+    jpeg_roundtrip: false
+    jpeg_quality: 95
+  instances:
+    enable: true
+    num_instances: 8
+    fpn_enable: true
+    prnu_sigma: 0.006
+    dsnu_sigma: 0.001
+    blur_sigma_px: 8.0
+    split_instance_ids:
+      train: [0, 1, 2, 3]
+      val: [4]
+      test_iid: [5]
+      # test_ood_sensor_instance 覆盖见 split_overrides
+
+params:
+  wavelength_m:
+    min: 4.5e-7
+    max: 6.5e-7
+  refractive_index:
+    min: 1.0
+    max: 1.1
+  curvature_radius_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_x_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_y_m:
+    min: 0.02
+    max: 0.4
+  tilt_x:
+    min: -0.02
+    max: 0.02
+  tilt_y:
+    min: -0.02
+    max: 0.02
+  t0_m:
+    min: 0.0
+    max: 2.0e-6
+  phase_offset_rad:
+    min: 0.0
+    max: 6.283185307179586
+
+  visibility:
+    min: 0.6
+    max: 1.0
+  intensity_base:
+    min: 0.05
+    max: 0.35
+  intensity_contrast:
+    min: 0.6
+    max: 1.0
+
+  illumination_gradient:
+    gx:
+      min: -0.25
+      max: 0.25
+    gy:
+      min: -0.25
+      max: 0.25
+    radial:
+      min: -0.35
+      max: 0.35
+  vignetting_strength:
+    min: 0.0
+    max: 0.6
+  blur_sigma_px:
+    min: 0.0
+    max: 2.0
+  center_offset_px:
+    max_abs: 40.0
+
+  photons_per_pixel:
+    min: 300.0
+    max: 8000.0
+  read_noise_e:
+    min: 0.0
+    max: 15.0
+  dark_offset:
+    min: 0.0
+    max: 0.08
+  saturation_level:
+    min: 0.85
+    max: 1.0
+  occlusion:
+    probability: 0.12
+    num_blobs:
+      min: 1
+      max: 4
+    radius_px:
+      min: 6
+      max: 30
+
+constraints:
+  enforce_rings_in_fov: true
+  r_px_min: 15
+  r_px_max: 250
+  m_max: 40
+  min_rings: 10
+  max_tries: 80
+  strategy: resample_R
+  enforce_fringe_count: true
+  fringe_count_min: 12
+  fringe_count_max: 80
+
+# OOD 强退化（适用于所有 ood splits；各 split 再叠加 split_overrides）
+ood_overrides:
+  visibility:
+    min: 0.05
+    max: 0.5
+  blur_sigma_px:
+    min: 1.0
+    max: 4.0
+  photons_per_pixel:
+    min: 100.0
+    max: 1500.0
+  read_noise_e:
+    min: 5.0
+    max: 25.0
+
+

@@ -345,6 +345,7 @@ def _build_sample_params(
             rgb_cfg = cam.get("rgb", {}) or {}
             # Pass full RGB config for v3 QE builder / ISP
             params["camera_rgb_cfg"] = rgb_cfg
+            params["qe_calibration_mode"] = str(rgb_cfg.get("qe_calibration_mode", cam.get("qe_calibration_mode", "absolute")))
             prof = rgb_cfg.get("profile", "generic_rgb_v1")
             if isinstance(prof, list) and len(prof) > 0:
                 prof = str(rng.choice(prof))
@@ -379,6 +380,16 @@ def _build_sample_params(
 
             # v3.0: RAW bit depth (sensor ADC), default 12
             params["raw_bit_depth"] = int(cam.get("raw_bit_depth", rgb_cfg.get("raw_bit_depth", 12)))
+
+            # Step A: physical sensor parameters (e-/DN, black level, full-well)
+            sensor_phys = cam.get("sensor_physics", {}) or {}
+            params["adc_bit_depth"] = int(sensor_phys.get("adc_bit_depth", params["raw_bit_depth"]))
+            params["black_level_dn"] = float(sensor_phys.get("black_level_dn", 64.0 if params["adc_bit_depth"] <= 12 else 256.0))
+            params["gain_e_per_dn"] = float(sensor_phys.get("gain_e_per_dn", 1.0))
+            # Default full-well derived from ADC range if not set
+            fw_default = (2 ** int(params["adc_bit_depth"]) - 1) * float(params["gain_e_per_dn"])
+            params["full_well_e"] = float(sensor_phys.get("full_well_e", fw_default))
+            params["raw_pack_16bit"] = bool(sensor_phys.get("raw_pack_16bit", True))
 
             # v3.0: sensor instance / FPN
             inst = cam.get("instances", {}) or {}

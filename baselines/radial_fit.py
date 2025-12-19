@@ -223,6 +223,7 @@ class RadialFitBaseline(BaselineMethod):
                 pred_center_x_px=cx,
                 pred_center_y_px=cy,
                 confidence=0.0,
+                pred_ring_radii_px=[],
             )
         
         # Fit r² vs. k
@@ -242,5 +243,6 @@ class RadialFitBaseline(BaselineMethod):
             pred_center_x_px=float(cx),
             pred_center_y_px=float(cy),
             confidence=float(confidence),
+            pred_ring_radii_px=[float(x) for x in radii_fit.tolist()],
         )
 

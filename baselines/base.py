@@ -25,6 +25,7 @@ class Prediction:
     pred_center_x_px: float            # Predicted center x (pixels)
     pred_center_y_px: float            # Predicted center y (pixels)
     confidence: Optional[float] = None # Optional confidence score
+    pred_ring_radii_px: Optional[List[float]] = None  # Optional T3 output (detected ring radii)
     
     def to_dict(self) -> Dict:
         """Convert to dictionary for JSON serialization."""
@@ -36,6 +37,8 @@ class Prediction:
         }
         if self.confidence is not None:
             d["confidence"] = self.confidence
+        if self.pred_ring_radii_px is not None:
+            d["pred_ring_radii_px"] = list(self.pred_ring_radii_px)
         return d
 
 

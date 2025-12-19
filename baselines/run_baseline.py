@@ -60,6 +60,7 @@ def run_on_split(
     dataset_dir: Path,
     split: str,
     output_dir: Path,
+    track: str = "image",
 ) -> List[Prediction]:
     """Run baseline method on a single split."""
     labels_path = dataset_dir / "labels" / f"{split}.jsonl"
@@ -73,8 +74,14 @@ def run_on_split(
     for obj in tqdm(list(_iter_jsonl(labels_path)), desc=f"{method.name}:{split}"):
         sp = obj["sim_params"]
         
-        # Load image
-        img_path = dataset_dir / obj["image"]
+        # Load image (v3 paired: obj["images"][track]; legacy: obj["image"])
+        tr = str(track).lower()
+        if tr != "image":
+            imgs = obj.get("images", {}) or {}
+            img_rel = imgs.get(tr, obj.get("image", ""))
+        else:
+            img_rel = obj.get("image", "")
+        img_path = dataset_dir / img_rel
         if not img_path.exists():
             print(f"[Warning] Image not found: {img_path}")
             continue
@@ -130,6 +137,11 @@ def main():
         "--splits", type=str, default="train,val,test",
         help="Comma-separated list of splits to process"
     )
+    parser.add_argument(
+        "--track", type=str, default="image",
+        choices=["image", "srgb", "raw"],
+        help="Which observation to run on: legacy image, v3 srgb, or v3 raw"
+    )
     
     # Method-specific parameters
     parser.add_argument("--r_min", type=int, default=12)
@@ -152,7 +164,7 @@ def main():
     
     # Run on each split
     for split in splits:
-        run_on_split(method, dataset_dir, split, output_dir)
+        run_on_split(method, dataset_dir, split, output_dir, track=str(args.track))
     
     print(f"\n[Done] Predictions saved to {output_dir}/")
     print(f"Run evaluation with:")

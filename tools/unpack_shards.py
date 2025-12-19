@@ -87,8 +87,8 @@ def _extract_all_members(
         for ti in tf.getmembers():
             arcname = str(ti.name)
             try:
-                out_path = _safe_join(out_dir, arcname)
-            except ValueError:
+            out_path = _safe_join(out_dir, arcname)
+             except ValueError:
                 skipped_unsafe += 1
                 continue
 
@@ -99,8 +99,8 @@ def _extract_all_members(
 
             if out_path.exists():
                 if not overwrite:
-                    skipped_existing += 1
-                    continue
+                skipped_existing += 1
+                continue
 
             if ti.isdir():
                 _ensure_dir(out_path)
