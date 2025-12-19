@@ -83,14 +83,14 @@ def _preset_mapping(preset: str) -> Dict[str, str]:
     return {
         "train": train_track,
         "val": train_track,
-        # test-side named splits (v3)
+        # NOTE:
+        # We intentionally do NOT enumerate all possible test_* taxonomy splits here.
+        # For a paper-grade taxonomy tree, new splits will keep being added (e.g.,
+        # test_ood_light_type/bandwidth/shape and their finer sub-splits).
+        # The mapping logic in main() will treat any non-(train/val) split as test-side
+        # when a preset is provided.
         "test": test_track,
         "test_iid": test_track,
-        "test_ood_light": test_track,
-        "test_ood_cam": test_track,
-        "test_ood_optics": test_track,
-        "test_ood_isp": test_track,
-        "test_ood_sensor_instance": test_track,
     }
 
 
@@ -236,7 +236,19 @@ def main() -> None:
         src_path = labels_src / f"{sp}.jsonl"
         if not src_path.exists():
             continue
-        tr = mapping.get(sp, str(args.default_track).lower())
+        # Preset semantics: train/val use train-side track; any other split is test-side.
+        # This makes presets future-proof for arbitrary taxonomy trees without needing
+        # to list split names in code.
+        if args.preset:
+            p = str(args.preset).lower().strip()
+            train_track = "raw" if p == "raw2srgb" else "srgb"
+            test_track = "srgb" if p == "raw2srgb" else "raw"
+            if sp in ("train", "val"):
+                tr = train_track
+            else:
+                tr = test_track
+        else:
+            tr = mapping.get(sp, str(args.default_track).lower())
 
         # Apply optional few-shot sampling for this split
         k_limit = limits.get(sp, None)

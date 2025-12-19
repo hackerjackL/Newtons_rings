@@ -62,15 +62,29 @@ def _collect_files(
     """
     Collect all files in dataset directory.
     
-    Default patterns:
+    Default patterns (v3-aware):
     - labels/*.jsonl
-    - images/**/*.png
-    - *.yaml, *.json (config files)
+    - images/**/*.png (legacy)
+    - images_raw/**/*.png, images_srgb/**/*.png, images_fft/**/*.png
+    - sequences_raw/**/*.png, sequences_srgb/**/*.png
+    - views/**/*.jsonl, views/**/*.json (protocol views)
+    - *.yaml, *.json (root config/manifest files)
     """
     if include_patterns is None:
         include_patterns = [
             "labels/*.jsonl",
+            # Legacy single-track output
             "images/**/*.png",
+            # v3 multi-track outputs
+            "images_raw/**/*.png",
+            "images_srgb/**/*.png",
+            "images_fft/**/*.png",
+            # v3 sequences (optional)
+            "sequences_raw/**/*.png",
+            "sequences_srgb/**/*.png",
+            # v3 protocol views (labels + manifests)
+            "views/**/*.jsonl",
+            "views/**/*.json",
             "*.yaml",
             "*.json",
         ]
@@ -117,9 +131,24 @@ def generate_checksums(
     Returns:
         Checksum dictionary
     """
-    patterns = ["labels/*.jsonl", "*.yaml", "*.json"]
+    patterns = [
+        "labels/*.jsonl",
+        "views/**/*.jsonl",
+        "views/**/*.json",
+        "*.yaml",
+        "*.json",
+    ]
     if include_images:
-        patterns.append("images/**/*.png")
+        patterns.extend(
+            [
+                "images/**/*.png",
+                "images_raw/**/*.png",
+                "images_srgb/**/*.png",
+                "images_fft/**/*.png",
+                "sequences_raw/**/*.png",
+                "sequences_srgb/**/*.png",
+            ]
+        )
     
     files = _collect_files(dataset_dir, patterns)
     
@@ -180,9 +209,24 @@ def verify_checksums_detailed(
     if include_images_scan is None:
         include_images_scan = bool(expected.get("include_images", True))
 
-    patterns = ["labels/*.jsonl", "*.yaml", "*.json"]
+    patterns = [
+        "labels/*.jsonl",
+        "views/**/*.jsonl",
+        "views/**/*.json",
+        "*.yaml",
+        "*.json",
+    ]
     if include_images_scan:
-        patterns.append("images/**/*.png")
+        patterns.extend(
+            [
+                "images/**/*.png",
+                "images_raw/**/*.png",
+                "images_srgb/**/*.png",
+                "images_fft/**/*.png",
+                "sequences_raw/**/*.png",
+                "sequences_srgb/**/*.png",
+            ]
+        )
 
     scanned_files = _collect_files(dataset_dir, patterns)
     scanned_rel = {str(p.relative_to(dataset_dir)).replace("\\", "/") for p in scanned_files}

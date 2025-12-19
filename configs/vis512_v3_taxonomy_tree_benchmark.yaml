@@ -1,0 +1,364 @@
+version: 3
+output_dir: out/vis512_v3_taxonomy_tree
+seed: 12345
+
+image:
+  height: 512
+  width: 512
+  pixel_size_m: 3.45e-6
+  bit_depth: 8
+  gamma: 1.0
+
+dataset:
+  tracks: [raw, srgb, fft]
+
+  # “目录即协议”：把 Light taxonomy 拆成更纯的子 split（避免一个 split 内混合导致解释争议）
+  named_splits:
+    train: 8000
+    val: 1000
+    test_iid: 1000
+
+    # --- OOD-Light-type (pure) ---
+    test_ood_light_type_halogen: 5000
+    test_ood_light_type_led_white: 5000
+    test_ood_light_type_sodium: 5000
+
+    # --- OOD-Light-bandwidth (pure, same family/type) ---
+    test_ood_light_bandwidth_line: 5000         # ~line / ultra-narrow
+    test_ood_light_bandwidth_medium: 5000       # mid-band
+    test_ood_light_bandwidth_broad: 5000        # broad / quasi-white
+
+    # --- OOD-Light-shape (pure, same type+bandwidth scale) ---
+    test_ood_light_shape_gaussian: 5000
+    test_ood_light_shape_lorentzian: 5000
+    test_ood_light_shape_multipeak: 5000
+
+    # Other axes for the full benchmark matrix
+    test_ood_cam: 5000
+    test_ood_optics: 5000
+    test_ood_isp: 5000
+    test_ood_sensor_instance: 5000
+
+  split_policy:
+    train: iid
+    val: iid
+    test_iid: iid
+    test_ood_light_type_halogen: ood
+    test_ood_light_type_led_white: ood
+    test_ood_light_type_sodium: ood
+    test_ood_light_bandwidth_line: ood
+    test_ood_light_bandwidth_medium: ood
+    test_ood_light_bandwidth_broad: ood
+    test_ood_light_shape_gaussian: ood
+    test_ood_light_shape_lorentzian: ood
+    test_ood_light_shape_multipeak: ood
+    test_ood_cam: ood
+    test_ood_optics: ood
+    test_ood_isp: ood
+    test_ood_sensor_instance: ood
+
+  split_overrides:
+    # ---- Light type (pure) ----
+    test_ood_light_type_halogen:
+      light:
+        mode: family
+        family:
+          id: halogen
+          shape: gaussian
+          center_nm: {min_nm: 560.0, max_nm: 660.0}
+          fwhm_nm: {min_nm: 140.0, max_nm: 260.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 61
+
+    test_ood_light_type_led_white:
+      light:
+        mode: family
+        family:
+          id: led_white
+          shape: multipeak
+          center_nm: {min_nm: 500.0, max_nm: 620.0}
+          fwhm_nm: {min_nm: 80.0, max_nm: 180.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 2, max: 5}
+          peak_jitter_nm: 25.0
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 61
+
+    test_ood_light_type_sodium:
+      light:
+        mode: family
+        family:
+          id: sodium
+          shape: gaussian
+          # sodium family will clamp center≈589.3nm and narrow bandwidth internally (anchor)
+          center_nm: {min_nm: 580.0, max_nm: 600.0}
+          fwhm_nm: {min_nm: 0.3, max_nm: 1.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 5.6e-7, wl_max_m: 6.1e-7}
+        spectral_num_samples: 31
+
+    # ---- Light bandwidth (pure, keep type fixed = led_narrowband, gaussian) ----
+    test_ood_light_bandwidth_line:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: gaussian
+          center_nm: {min_nm: 480.0, max_nm: 620.0}
+          fwhm_nm: {min_nm: 0.6, max_nm: 2.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 41
+
+    test_ood_light_bandwidth_medium:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: gaussian
+          center_nm: {min_nm: 480.0, max_nm: 620.0}
+          fwhm_nm: {min_nm: 20.0, max_nm: 80.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 61
+
+    test_ood_light_bandwidth_broad:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: gaussian
+          center_nm: {min_nm: 480.0, max_nm: 620.0}
+          fwhm_nm: {min_nm: 120.0, max_nm: 260.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 81
+
+    # ---- Light shape (pure, keep type fixed = led_narrowband, keep bandwidth comparable) ----
+    test_ood_light_shape_gaussian:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: gaussian
+          center_nm: {min_nm: 480.0, max_nm: 620.0}
+          fwhm_nm: {min_nm: 5.0, max_nm: 20.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 41
+
+    test_ood_light_shape_lorentzian:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: lorentzian
+          center_nm: {min_nm: 480.0, max_nm: 620.0}
+          fwhm_nm: {min_nm: 5.0, max_nm: 20.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 41
+
+    test_ood_light_shape_multipeak:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: multipeak
+          center_nm: {min_nm: 480.0, max_nm: 620.0}
+          fwhm_nm: {min_nm: 5.0, max_nm: 20.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 2, max: 5}
+          peak_jitter_nm: 18.0
+          grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+        spectral_num_samples: 41
+
+    # ---- Other axes ----
+    test_ood_cam:
+      camera:
+        rgb:
+          profile: [camB_family_v1, camC_family_v1]
+
+    test_ood_optics:
+      optics:
+        psf_model: gaussian
+        airy_first_zero_px: 2.8
+
+    test_ood_isp:
+      camera:
+        isp:
+          enable: true
+          tone_curve: filmic
+          gamma: 2.2
+          sharpen_sigma_px: 1.0
+          sharpen_amount: 0.4
+          jpeg_roundtrip: true
+          jpeg_quality: 70
+
+    test_ood_sensor_instance:
+      camera:
+        instances:
+          split_instance_ids:
+            test_ood_sensor_instance: [6, 7]
+
+  save_gt_maps: false
+  save_layer: L2
+
+sampling:
+  method: sobol
+
+# IID Light domain: semantic narrowband family with continuous hyper-priors
+light:
+  mode: family
+  family:
+    id: led_narrowband
+    shape: gaussian
+    center_nm: {min_nm: 480.0, max_nm: 620.0}
+    fwhm_nm: {min_nm: 5.0, max_nm: 20.0}
+    fwhm_dist: loguniform
+    num_peaks: {min: 1, max: 1}
+    grid: {wl_min_m: 4.0e-7, wl_max_m: 7.0e-7}
+  spectral_num_samples: 31
+
+optics:
+  psf_model: airy
+  airy_first_zero_px: 2.2
+
+camera:
+  mode: rgb
+  auto_exposure: true
+  target_mean: 0.45
+  max_gain: 8.0
+  raw_bit_depth: 12
+  rgb:
+    profile: camA_family_v1
+    qe_calibration_mode: absolute
+    apply_wb: true
+    wb_rgb: [1.0, 1.0, 1.0]
+    apply_ccm: false
+    sensor: bayer
+    cfa_pattern: RGGB
+    demosaic: bilinear
+  isp:
+    enable: true
+    tone_curve: gamma
+    gamma: 2.2
+    sharpen_sigma_px: 0.6
+    sharpen_amount: 0.25
+    jpeg_roundtrip: false
+    jpeg_quality: 95
+  instances:
+    enable: true
+    num_instances: 8
+    fpn_enable: true
+    prnu_sigma: 0.006
+    dsnu_sigma: 0.001
+    blur_sigma_px: 8.0
+    split_instance_ids:
+      train: [0, 1, 2, 3]
+      val: [4]
+      test_iid: [5]
+
+params:
+  wavelength_m:
+    min: 4.5e-7
+    max: 6.5e-7
+  refractive_index:
+    min: 1.0
+    max: 1.1
+  curvature_radius_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_x_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_y_m:
+    min: 0.02
+    max: 0.4
+  tilt_x:
+    min: -0.02
+    max: 0.02
+  tilt_y:
+    min: -0.02
+    max: 0.02
+  t0_m:
+    min: 0.0
+    max: 2.0e-6
+  phase_offset_rad:
+    min: 0.0
+    max: 6.283185307179586
+
+  visibility:
+    min: 0.6
+    max: 1.0
+  intensity_base:
+    min: 0.05
+    max: 0.35
+  intensity_contrast:
+    min: 0.6
+    max: 1.0
+
+  illumination_gradient:
+    gx: {min: -0.25, max: 0.25}
+    gy: {min: -0.25, max: 0.25}
+    radial: {min: -0.35, max: 0.35}
+  vignetting_strength:
+    min: 0.0
+    max: 0.6
+  blur_sigma_px:
+    min: 0.0
+    max: 2.0
+  center_offset_px:
+    max_abs: 40.0
+
+  photons_per_pixel:
+    min: 300.0
+    max: 8000.0
+  read_noise_e:
+    min: 0.0
+    max: 15.0
+  dark_offset:
+    min: 0.0
+    max: 0.08
+  saturation_level:
+    min: 0.85
+    max: 1.0
+  occlusion:
+    probability: 0.12
+    num_blobs: {min: 1, max: 4}
+    radius_px: {min: 6, max: 30}
+
+constraints:
+  enforce_rings_in_fov: true
+  r_px_min: 15
+  r_px_max: 250
+  m_max: 40
+  min_rings: 10
+  max_tries: 80
+  strategy: resample_R
+  enforce_fringe_count: true
+  fringe_count_min: 12
+  fringe_count_max: 80
+
+ood_overrides:
+  visibility:
+    min: 0.05
+    max: 0.5
+  blur_sigma_px:
+    min: 1.0
+    max: 4.0
+  photons_per_pixel:
+    min: 100.0
+    max: 1500.0
+  read_noise_e:
+    min: 5.0
+    max: 25.0
+

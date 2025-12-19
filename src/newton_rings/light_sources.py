@@ -202,8 +202,29 @@ def _build_family_spectrum(
     """
     wl_nm = wl_m.astype(np.float64) * 1e9
 
-    fam_id = str(family_cfg.get("id", "led_narrowband")).strip()
-    shape = str(family_cfg.get("shape", "gaussian")).lower().strip()
+    # Allow lists to define a semantic mixture inside one split (sampled per-image).
+    fam_id_raw = family_cfg.get("id", "led_narrowband")
+    shape_raw = family_cfg.get("shape", "gaussian")
+
+    id_candidates = None
+    if isinstance(fam_id_raw, (list, tuple)) and len(fam_id_raw) > 0:
+        id_candidates = [str(x).strip() for x in fam_id_raw]
+        if rng is None:
+            fam_id = str(id_candidates[0])
+        else:
+            fam_id = str(rng.choice(np.array(id_candidates, dtype=object)))
+    else:
+        fam_id = str(fam_id_raw).strip()
+
+    shape_candidates = None
+    if isinstance(shape_raw, (list, tuple)) and len(shape_raw) > 0:
+        shape_candidates = [str(x).lower().strip() for x in shape_raw]
+        if rng is None:
+            shape = str(shape_candidates[0])
+        else:
+            shape = str(rng.choice(np.array(shape_candidates, dtype=object)))
+    else:
+        shape = str(shape_raw).lower().strip()
     sampled = family_cfg.get("sampled", None)
 
     if isinstance(sampled, dict) and sampled:
@@ -320,6 +341,10 @@ def _build_family_spectrum(
             "num_samples": int(wl_m.size),
         },
     }
+    if id_candidates is not None:
+        meta["family_id_candidates"] = id_candidates
+    if shape_candidates is not None:
+        meta["shape_candidates"] = shape_candidates
     # A stable identifier suitable for stratified reporting
     meta["spectrum_id"] = f"family:{fam_id}|shape:{shape}"
     # Content hash to make the sample fully traceable

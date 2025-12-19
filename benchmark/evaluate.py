@@ -71,6 +71,7 @@ class GroundTruth:
     domain_isp_tone_curve: str
     domain_sensor_instance: str
     domain_track: str
+    measurability_bin: str
 
 
 def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path] = None) -> Dict[int, GroundTruth]:
@@ -133,6 +134,14 @@ def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path]
         dom_sensor_inst = _get_nested(domains, ("sensor", "instance_id"), default=str(sp.get("camera_instance_id", "none")))
         dom_track = _get_nested(domains, ("track",), default=view_track)
 
+        # v3+: measurability stratification (visibility × coherence)
+        meas = obj.get("fringe_gt", {}) or {}
+        meas_bin = "unknown"
+        if isinstance(meas, dict):
+            mm = meas.get("measurability", None)
+            if isinstance(mm, dict) and mm.get("bin") is not None:
+                meas_bin = str(mm.get("bin"))
+
         gt = GroundTruth(
             split=str(obj["split"]),
             index=int(obj["index"]),
@@ -159,6 +168,7 @@ def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path]
             domain_isp_tone_curve=dom_isp,
             domain_sensor_instance=dom_sensor_inst,
             domain_track=dom_track,
+            measurability_bin=meas_bin,
         )
         result[gt.index] = gt
     
@@ -401,6 +411,7 @@ def main() -> None:
             "by_domain_isp_tone_curve": {},
             "by_domain_sensor_instance": {},
             "by_domain_track": {},
+            "by_measurability_bin": {},
         }
 
         # Group by light_mode
@@ -485,6 +496,7 @@ def main() -> None:
         _group_and_eval(lambda gt: gt.domain_isp_tone_curve, "by_domain_isp_tone_curve")
         _group_and_eval(lambda gt: gt.domain_sensor_instance, "by_domain_sensor_instance")
         _group_and_eval(lambda gt: gt.domain_track, "by_domain_track")
+        _group_and_eval(lambda gt: gt.measurability_bin, "by_measurability_bin")
 
         report["splits"][split] = split_report
 

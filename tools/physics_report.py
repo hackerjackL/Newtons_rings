@@ -204,8 +204,20 @@ def main() -> None:
         dataset_name = dataset_dir.name
 
         for split in args.splits:
-            jsonl_path = dataset_dir / "images" / split / f"physics_verify_{args.mode}.jsonl"
-            if not jsonl_path.exists():
+            # v3-aware: prefer verify_physics/<split>/physics_verify_<mode>_<track>.jsonl
+            # Fallback: legacy images/<split>/physics_verify_<mode>.jsonl
+            candidates = [
+                dataset_dir / "verify_physics" / split / f"physics_verify_{args.mode}_srgb.jsonl",
+                dataset_dir / "verify_physics" / split / f"physics_verify_{args.mode}_raw.jsonl",
+                dataset_dir / "verify_physics" / split / f"physics_verify_{args.mode}_image.jsonl",
+                dataset_dir / "images" / split / f"physics_verify_{args.mode}.jsonl",
+            ]
+            jsonl_path = None
+            for p in candidates:
+                if p.exists():
+                    jsonl_path = p
+                    break
+            if jsonl_path is None:
                 continue
 
             items: List[Dict[str, Any]] = []

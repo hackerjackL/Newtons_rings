@@ -332,8 +332,11 @@ def main() -> None:
     if args.output_jsonl:
         output_jsonl = Path(args.output_jsonl)
     else:
-        # Save next to the images of this split for easy inspection
-        output_jsonl = dataset_root / "images" / split / f"physics_verify_{args.mode}.jsonl"
+        # v3-aware default: keep verification artifacts out of the image folders.
+        # This avoids mixing legacy images/ with v3 images_{raw,srgb,fft}/ layouts.
+        # We keep backward compatibility in tools/physics_report.py by searching both locations.
+        tr = str(args.track).lower()
+        output_jsonl = dataset_root / "verify_physics" / split / f"physics_verify_{args.mode}_{tr}.jsonl"
 
     for obj in items:
         sp = obj["sim_params"]
