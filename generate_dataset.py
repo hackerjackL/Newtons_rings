@@ -233,6 +233,219 @@ def _unflatten(flat: Dict[str, float]) -> Dict[str, Any]:
     return out
 
 
+def _infer_track_from_image_rel(image_rel: str) -> str:
+    p = str(image_rel or "").replace("\\", "/").lower()
+    if p.startswith("images_raw/"):
+        return "raw"
+    if p.startswith("images_srgb/") or p.startswith("images/"):
+        # legacy images/ treated as 'srgb' observation track
+        return "srgb"
+    if p.startswith("images_fft/"):
+        return "fft"
+    return "image"
+
+
+def _bandwidth_bin_from_light_meta(light_meta: Dict[str, Any]) -> str:
+    """
+    Map a continuous bandwidth parameter to a small, stable discrete bin.
+
+    This is used only for **report stratification** (not as a physics claim).
+    """
+    if not isinstance(light_meta, dict) or not light_meta:
+        return "unknown"
+    mode = str(light_meta.get("mode", "unknown")).lower()
+    # If we have explicit FWHM, bin it in nm.
+    fwhm_nm = light_meta.get("fwhm_nm", None)
+    if fwhm_nm is None and "fwhm_m" in light_meta and light_meta.get("fwhm_m") is not None:
+        try:
+            fwhm_nm = float(light_meta.get("fwhm_m")) * 1e9
+        except Exception:
+            fwhm_nm = None
+    try:
+        if fwhm_nm is not None:
+            x = float(fwhm_nm)
+            if x <= 2.0:
+                return "line"
+            if x <= 20.0:
+                return "narrow"
+            if x <= 80.0:
+                return "medium"
+            return "broad"
+    except Exception:
+        pass
+    # Fall back to mode-based binning
+    if mode in ("monochrome", "narrowband"):
+        return "line"
+    if mode in ("white",):
+        return "broad"
+    return "unknown"
+
+
+def _domains_from_sim_params(sim_params: Dict[str, Any], image_rel: str) -> Dict[str, Any]:
+    """
+    Build v3 diagnosable domain tags.
+
+    These fields are designed for **grouped reporting** and **protocol clarity**.
+    They should remain stable across versions.
+    """
+    sp = sim_params if isinstance(sim_params, dict) else {}
+
+    # Light
+    lm = sp.get("light_spectrum_meta", {}) if isinstance(sp.get("light_spectrum_meta", None), dict) else {}
+    light_mode = str(sp.get("light_mode", "unknown")).lower()
+    spectrum_id = str(lm.get("spectrum_id", lm.get("spectrum_id", "unknown")))
+    family_id = str(lm.get("family_id", "unknown"))
+    shape = str(lm.get("shape", "unknown"))
+    if family_id == "unknown":
+        # Derive from template ids for spd mode when possible (semantic, not exact).
+        sid = str(lm.get("spectrum_id", "") or sp.get("camera_rgb_profile", "")).lower()
+        if "sodium" in sid or "589" in sid:
+            family_id = "sodium"
+        elif "halogen" in sid:
+            family_id = "halogen"
+        elif "led_white" in sid or "white" in sid:
+            family_id = "led_white"
+        elif light_mode in ("narrowband", "monochrome"):
+            family_id = "led_narrowband"
+        elif light_mode in ("white",):
+            family_id = "white"
+
+    anchor = False
+    try:
+        c_nm = float(lm.get("center_nm", float(lm.get("center_m", 0.0)) * 1e9))
+        anchor = (abs(c_nm - 589.3) <= 1.5) or (family_id == "sodium")
+    except Exception:
+        anchor = (family_id == "sodium")
+
+    bandwidth_bin = _bandwidth_bin_from_light_meta(lm)
+
+    # Camera / sensor
+    cam_mode = str(sp.get("camera_mode", "gray")).lower()
+    cam_profile = str(sp.get("camera_response_id", sp.get("camera_rgb_profile", "none")))
+    cam_qe_source = str(sp.get("camera_response_source", "unknown"))
+    cam_qe_sha = sp.get("camera_response_sha256", None)
+    sensor = str(sp.get("camera_sensor", "none")).lower()
+    cfa = str(sp.get("camera_cfa_pattern", "none")).upper()
+    instance_id = sp.get("camera_instance_id", None)
+
+    # Optics
+    psf_model = str(sp.get("psf_model", "unknown")).lower()
+
+    # ISP
+    isp_cfg = sp.get("isp_cfg", {}) if isinstance(sp.get("isp_cfg", None), dict) else {}
+    tone = str(isp_cfg.get("tone_curve", "unknown")).lower()
+    jpg = bool(isp_cfg.get("jpeg_roundtrip", False))
+    # Track (what `image` points to)
+    track = _infer_track_from_image_rel(image_rel)
+
+    return {
+        "light": {
+            "mode": light_mode,
+            "family_id": family_id,
+            "shape": shape,
+            "bandwidth_bin": bandwidth_bin,
+            "spectrum_id": str(lm.get("spectrum_id", spectrum_id)),
+            "sha256": lm.get("sha256", None),
+            "anchor": bool(anchor),
+        },
+        "cam": {
+            "mode": cam_mode,
+            "profile_id": cam_profile,
+            "qe_source": cam_qe_source,
+            "qe_sha256": cam_qe_sha,
+        },
+        "sensor": {
+            "sensor": sensor,
+            "cfa_pattern": cfa,
+            "instance_id": int(instance_id) if instance_id is not None else None,
+        },
+        "optics": {
+            "psf_model": psf_model,
+        },
+        "isp": {
+            "tone_curve": tone,
+            "jpeg_roundtrip": bool(jpg),
+        },
+        "track": track,
+    }
+
+
+def _obs_meta_from_sim_params(sim_params: Dict[str, Any], sim_meta_out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """
+    Observation semantics metadata (RAW/ISP/FFT/Sequence).
+    """
+    sp = sim_params if isinstance(sim_params, dict) else {}
+    meta = sim_meta_out if isinstance(sim_meta_out, dict) else {}
+    out: Dict[str, Any] = {}
+
+    # RAW semantics: prefer render_tracks meta, fallback to sim_params
+    raw = {}
+    for k_src, k_out in (
+        ("raw_adc_bit_depth", "adc_bit_depth"),
+        ("raw_black_level_dn", "black_level_dn"),
+        ("raw_gain_e_per_dn", "gain_e_per_dn"),
+        ("raw_full_well_e", "full_well_e"),
+        ("raw_pack_16bit", "pack_16bit"),
+        ("raw_pack_shift", "pack_shift"),
+    ):
+        if k_src in meta:
+            raw[k_out] = meta.get(k_src)
+    if not raw:
+        # fallback: these fields exist in v3 sim_params
+        for k in ("adc_bit_depth", "black_level_dn", "gain_e_per_dn", "full_well_e", "raw_pack_16bit"):
+            if k in sp:
+                raw[k] = sp.get(k)
+        if "raw_bit_depth" in sp and "adc_bit_depth" not in raw:
+            raw["adc_bit_depth"] = sp.get("raw_bit_depth")
+    if raw:
+        out["raw"] = raw
+
+    # sRGB/ISP semantics
+    isp_cfg = sp.get("isp_cfg", {}) if isinstance(sp.get("isp_cfg", None), dict) else {}
+    out["srgb"] = {
+        "isp": {
+            "enable": bool(isp_cfg.get("enable", True)),
+            "tone_curve": str(isp_cfg.get("tone_curve", "gamma")),
+            "gamma": float(isp_cfg.get("gamma", 2.2)) if isp_cfg.get("gamma", None) is not None else None,
+            "sharpen_sigma_px": float(isp_cfg.get("sharpen_sigma_px", 0.0)) if isp_cfg.get("sharpen_sigma_px", None) is not None else None,
+            "sharpen_amount": float(isp_cfg.get("sharpen_amount", 0.0)) if isp_cfg.get("sharpen_amount", None) is not None else None,
+            "jpeg_roundtrip": bool(isp_cfg.get("jpeg_roundtrip", False)),
+            "jpeg_quality": int(isp_cfg.get("jpeg_quality", 95)) if isp_cfg.get("jpeg_quality", None) is not None else None,
+        }
+    }
+    return out
+
+
+def _fft_log_spectrum_uint8(img: np.ndarray) -> np.ndarray:
+    """
+    Compute a display-friendly log-magnitude FFT spectrum (uint8, single channel).
+
+    Notes:
+    - This is a *method track* representation, not a physics measurement claim.
+    - We use log1p(|FFT|) and normalize per-image for robustness benchmarking.
+    """
+    x = np.asarray(img)
+    if x.ndim == 3 and x.shape[-1] == 3:
+        # Convert to luma for a stable single-channel spectrum
+        if x.dtype == np.uint16:
+            rgb = x.astype(np.float64) / 65535.0
+        else:
+            rgb = x.astype(np.float64) / 255.0
+        g = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+    else:
+        if x.dtype == np.uint16:
+            g = x.astype(np.float64) / 65535.0
+        else:
+            g = x.astype(np.float64) / 255.0
+    g = np.asarray(g, dtype=np.float64)
+    g = g - float(np.mean(g))
+    F = np.fft.fftshift(np.fft.fft2(g))
+    mag = np.log1p(np.abs(F))
+    mag = mag - float(np.min(mag))
+    mag = mag / float(np.max(mag) + 1e-12)
+    return (mag * 255.0 + 0.5).astype(np.uint8)
+
+
 def _build_sample_params(
     flat_sample: Dict[str, float],
     meta: Dict[str, Any],
@@ -452,6 +665,93 @@ def _compute_ring_radii_px(
     }
 
 
+def _compute_ring_radii_px_axes(
+    params: Dict[str, Any],
+    pixel_size_m: float,
+    m_max: int = 30,
+) -> Dict[str, Any]:
+    """
+    Ring radii along principal axes for astigmatic (Rx != Ry) cases.
+
+    Along x-axis (y=0): r_x² = (m × λ × Rx) / n
+    Along y-axis (x=0): r_y² = (m × λ × Ry) / n
+    Provide an isotropic proxy r_eq = sqrt((r_x² + r_y²)/2) for methods that
+    operate on radial averages.
+    """
+    lam = float(params.get("white_center_wavelength_m", params["wavelength_m"]))
+    n = float(params["refractive_index"])
+    Rx = float(params.get("curvature_radius_x_m", params["curvature_radius_m"]))
+    Ry = float(params.get("curvature_radius_y_m", params["curvature_radius_m"]))
+
+    rings = []
+    for m in range(1, int(m_max) + 1):
+        rx_m = np.sqrt((m * lam * Rx) / max(n, 1e-12))
+        ry_m = np.sqrt((m * lam * Ry) / max(n, 1e-12))
+        rx_px = float(rx_m / max(pixel_size_m, 1e-12))
+        ry_px = float(ry_m / max(pixel_size_m, 1e-12))
+        r_eq_px = float(np.sqrt(0.5 * (rx_px * rx_px + ry_px * ry_px)))
+        rings.append({"m": int(m), "r_x_px": rx_px, "r_y_px": ry_px, "r_eq_px": r_eq_px})
+
+    return {
+        "model": "r_x² = (m × λ × Rx)/n, r_y² = (m × λ × Ry)/n",
+        "m_max": int(m_max),
+        "rings": rings,
+    }
+
+
+def _coherence_magnitude_by_order(
+    sim_params: Dict[str, Any],
+    ring_axes: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Approximate partial-coherence envelope per fringe order m using the *same*
+    spectral integral as the simulator, but evaluated at ring radii.
+
+    We compute |z|/g where:
+      z = sum w(λ) * exp(i * (4π n t(r))/λ)
+      g = sum w(λ)
+
+    This produces a scalar in [0,1] that predicts how much high-order fringes
+    wash out due to finite bandwidth / multi-peak SPD.
+    """
+    from newton_rings.light_sources import rebuild_spd_from_meta  # local import
+
+    meta = sim_params.get("light_spectrum_meta", None)
+    if not isinstance(meta, dict) or not meta:
+        return {"spectrum_meta": None, "per_order": []}
+
+    wl, w_s = rebuild_spd_from_meta(meta)
+    w_s = np.maximum(w_s.astype(np.float64), 0.0)
+    w_s = w_s / (float(np.sum(w_s)) + 1e-12)
+
+    n = float(sim_params["refractive_index"])
+    t0 = float(sim_params["t0_m"])
+    phi0 = float(sim_params["phase_offset_rad"])
+    V = float(sim_params.get("visibility", 1.0))
+    pix = float(sim_params["pixel_size_m"])
+
+    # Use equivalent radius for astigmatic cases
+    rings = ring_axes.get("rings", []) if isinstance(ring_axes, dict) else []
+    mags = []
+    for r in rings:
+        m = int(r.get("m", 0))
+        r_eq_px = float(r.get("r_eq_px", np.nan))
+        if not np.isfinite(r_eq_px) or m <= 0:
+            continue
+        rr_m = r_eq_px * pix
+        # For radial proxy, use t(r)=t0 + r^2/(2R_eff) with R_eff derived from r^2 relation:
+        # r_eq^2 ≈ (m λ R_eff)/n -> R_eff ≈ n r_eq^2 /(m λ)
+        lam_ref = float(sim_params.get("white_center_wavelength_m", sim_params.get("wavelength_m", 5.5e-7)))
+        R_eff = (n * (rr_m**2)) / (max(m, 1) * max(lam_ref, 1e-12))
+        t = t0 + (rr_m * rr_m) / (2.0 * max(R_eff, 1e-12))
+        phase_coeff = (4.0 * np.pi * n) * t
+        z = np.sum(w_s * np.exp(1j * (phase_coeff / np.maximum(wl, 1e-12) + phi0)))
+        mag = float(np.abs(z))
+        mags.append({"m": m, "coherence_mag": float(np.clip(mag, 0.0, 1.0)), "visibility_eff": float(np.clip(V * mag, 0.0, 1.0))})
+
+    return {"spectrum_meta": meta, "per_order": mags}
+
+
 def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     """
     Render a single sample (used in both serial and parallel execution).
@@ -514,6 +814,7 @@ def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     # Render image(s)
+    sim_meta_out: Dict[str, Any] = {}
     if tracks == ("srgb",) and str(sim_params.get("camera_mode", "gray")).lower() in ("gray", "grayscale"):
         img_uint, maps = sim.render(sim_params, rng=rng, layer=layer, return_maps=save_maps)
         rel_img = Path("images") / split / f"{i:06d}.png"
@@ -536,10 +837,36 @@ def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
         # Attach simulator provenance meta (spectrum/QE) into sim_params for paper-grade traceability
         meta_out = outs.get("_meta", {}) if isinstance(outs, dict) else {}
         if isinstance(meta_out, dict) and meta_out:
+            sim_meta_out = dict(meta_out)
             sim_params["light_spectrum_meta"] = meta_out.get("light_spectrum")
             sim_params["camera_response_id"] = meta_out.get("camera_response_id")
             sim_params["camera_response_source"] = meta_out.get("camera_response_source")
             sim_params["camera_response_sha256"] = meta_out.get("camera_response_sha256")
+
+    # --- Track-FFT (optional method track) ---
+    if "fft" in tracks:
+        # Choose a stable source: prefer sRGB, else RAW, else legacy image.
+        src = None
+        src_name = "unknown"
+        if "srgb" in images_out:
+            # Prefer the rendered in-memory array if available
+            if "outs" in locals() and isinstance(locals().get("outs"), dict) and "srgb" in locals()["outs"]:
+                src = locals()["outs"]["srgb"]
+            else:
+                src = img_uint if "img_uint" in locals() else None
+            src_name = "srgb"
+        elif "raw" in images_out and "outs" in locals() and isinstance(locals().get("outs"), dict) and "raw" in locals()["outs"]:
+            src = locals()["outs"]["raw"]
+            src_name = "raw"
+        else:
+            src = img_uint if "img_uint" in locals() else None
+            src_name = "image"
+
+        if src is not None:
+            fft_img = _fft_log_spectrum_uint8(np.asarray(src))
+            rel_fft = Path("images_fft") / split / f"{i:06d}.png"
+            save_png_uint(fft_img, out_dir / rel_fft)
+            images_out["fft"] = str(rel_fft).replace("\\", "/")
 
     # Build label
     label = {
@@ -555,6 +882,133 @@ def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
         "sim_params": sim_params,
         "ring_radii_px": _compute_ring_radii_px(sim_params, pixel_size_m=image.pixel_size_m, m_max=30),
     }
+
+    # v3: diagnosable domains + observation semantics
+    label["domains"] = _domains_from_sim_params(sim_params, image_rel=label["image"])
+    label["obs_meta"] = _obs_meta_from_sim_params(sim_params, sim_meta_out=sim_meta_out)
+    if "fft" in images_out:
+        label["obs_meta"]["fft"] = {
+            "source_track": str(src_name),
+            "representation": "log_spectrum_uint8",
+            "normalization": "per_image_minmax",
+        }
+
+    # --- T4: fringe detection / visibility GT (benchmark-grade, light-weight) ---
+    # Provide a compact target: ring radii sequence within FOV (and axis-aware radii).
+    cons = (task.get("cfg", {}) or {}).get("constraints", {}) or {}
+    r_px_min = float(cons.get("r_px_min", 0.0))
+    r_px_max = float(cons.get("r_px_max", 0.48 * min(sim_params["image_height"], sim_params["image_width"])))
+    m_max_t4 = int(cons.get("m_max", 40))
+    ring_axes = _compute_ring_radii_px_axes(sim_params, pixel_size_m=image.pixel_size_m, m_max=m_max_t4)
+    rings_in_fov = []
+    for rr in ring_axes["rings"]:
+        r_eq = float(rr.get("r_eq_px", -1.0))
+        if r_px_min <= r_eq <= r_px_max:
+            rings_in_fov.append(rr)
+    label["fringe_gt"] = {
+        "r_px_min": float(r_px_min),
+        "r_px_max": float(r_px_max),
+        "m_max": int(m_max_t4),
+        "rings_in_fov": rings_in_fov,
+    }
+
+    # Provide a physics-aligned visibility proxy per order for diagnosing why high-order fringes vanish.
+    # This is derived from the partial coherence spectral integral (no image processing shortcuts).
+    try:
+        label["fringe_gt"]["coherence"] = _coherence_magnitude_by_order(sim_params, ring_axes=ring_axes)
+    except Exception:
+        label["fringe_gt"]["coherence"] = None
+
+    # --- Track-Sequence (optional, default off) ---
+    # This creates a short temporal sequence by drifting a small subset of nuisance parameters.
+    ds_cfg = (task.get("cfg", {}) or {}).get("dataset", {}) or {}
+    seq_cfg = ds_cfg.get("sequence", {}) or {}
+    seq_enable = bool(seq_cfg.get("enable", False)) or (int(seq_cfg.get("length", 1)) > 1)
+    if seq_enable:
+        length = int(seq_cfg.get("length", 1))
+        length = int(max(1, min(length, int(seq_cfg.get("max_length", length)))))
+        dt = float(seq_cfg.get("dt", 1.0))
+        drift = seq_cfg.get("drift", {}) or {}
+
+        def _rw(sigma: float) -> np.ndarray:
+            sigma = float(max(0.0, sigma))
+            if length <= 1 or sigma <= 0:
+                return np.zeros((length,), dtype=np.float64)
+            steps = rng.normal(loc=0.0, scale=sigma, size=(length - 1,)).astype(np.float64)
+            return np.concatenate([np.zeros((1,), dtype=np.float64), np.cumsum(steps)], axis=0)
+
+        dx_rw = _rw(float(drift.get("center_dx_px_sigma", 0.15)))
+        dy_rw = _rw(float(drift.get("center_dy_px_sigma", 0.15)))
+        t0_rw = _rw(float(drift.get("t0_m_sigma", 2.0e-8)))
+        phi_rw = _rw(float(drift.get("phase_offset_rad_sigma", 0.05)))
+
+        # Lock the sampled light spectrum across frames (important for controlled temporal drift).
+        spd_meta = sim_params.get("light_spectrum_meta", None)
+        light_cfg_locked = sim_params.get("light_cfg", None)
+        if isinstance(light_cfg_locked, dict) and isinstance(spd_meta, dict):
+            if str(light_cfg_locked.get("mode", "")).lower() == "family":
+                fam = dict(light_cfg_locked.get("family", {}) or {})
+                fam["sampled"] = {
+                    "center_nm": float(spd_meta.get("center_nm", float(spd_meta.get("center_m", 5.5e-7) * 1e9))),
+                    "fwhm_nm": float(spd_meta.get("fwhm_nm", float(spd_meta.get("fwhm_m", 2.0e-8) * 1e9))),
+                    "num_peaks": int(spd_meta.get("num_peaks", 1)),
+                    "peaks_nm": spd_meta.get("peaks_nm", None),
+                    "peaks_amp": spd_meta.get("peaks_amp", None),
+                }
+                light_cfg_locked = dict(light_cfg_locked)
+                light_cfg_locked["family"] = fam
+
+        seq_tracks = []
+        if "raw" in tracks:
+            seq_tracks.append("raw")
+        if "srgb" in tracks:
+            seq_tracks.append("srgb")
+        if not seq_tracks:
+            seq_tracks = ["srgb"]
+
+        seq_paths: Dict[str, List[str]] = {k: [] for k in seq_tracks}
+        seq_frame_params: List[Dict[str, Any]] = []
+        base_dx = float(sim_params.get("center_dx_px", 0.0))
+        base_dy = float(sim_params.get("center_dy_px", 0.0))
+        base_t0 = float(sim_params.get("t0_m", 0.0))
+        base_phi = float(sim_params.get("phase_offset_rad", 0.0))
+
+        for t_idx in range(length):
+            sp_f = dict(sim_params)
+            sp_f["center_dx_px"] = float(base_dx + float(dx_rw[t_idx]))
+            sp_f["center_dy_px"] = float(base_dy + float(dy_rw[t_idx]))
+            sp_f["t0_m"] = float(base_t0 + float(t0_rw[t_idx]))
+            sp_f["phase_offset_rad"] = float((base_phi + float(phi_rw[t_idx])) % (2.0 * np.pi))
+            if isinstance(light_cfg_locked, dict):
+                sp_f["light_cfg"] = light_cfg_locked
+            # Deterministic per-frame noise with independent seed stream
+            rng_f = np.random.default_rng(int(sample_seed) + 10007 * int(t_idx) + 17)
+
+            outs_f, _maps_f = sim.render_tracks(sp_f, rng=rng_f, tracks=tuple(seq_tracks), layer=layer, return_maps=False)
+            for trk in seq_tracks:
+                if trk not in outs_f:
+                    continue
+                rel = Path(f"sequences_{trk}") / split / f"{i:06d}" / f"{t_idx:04d}.png"
+                save_png_uint(outs_f[trk], out_dir / rel)
+                seq_paths[trk].append(str(rel).replace("\\", "/"))
+
+            seq_frame_params.append(
+                {
+                    "t": int(t_idx),
+                    "time": float(t_idx) * float(dt),
+                    "center_dx_px": float(sp_f["center_dx_px"]),
+                    "center_dy_px": float(sp_f["center_dy_px"]),
+                    "t0_m": float(sp_f["t0_m"]),
+                    "phase_offset_rad": float(sp_f["phase_offset_rad"]),
+                }
+            )
+
+        label["sequences"] = {
+            "length": int(length),
+            "dt": float(dt),
+            "tracks": seq_paths,
+            "frame_params": seq_frame_params,
+        }
 
     # Save optional GT maps
     if save_maps:
@@ -792,6 +1246,8 @@ def generate_dataset_once_then_split(
             ensure_dir(out_dir / "images_raw" / sp)
         if "srgb" in tracks:
             ensure_dir(out_dir / "images_srgb" / sp)
+        if "fft" in tracks:
+            ensure_dir(out_dir / "images_fft" / sp)
 
     # If per-split *params* overrides exist, pooling is not valid because sampling ranges differ.
     # In that case, we generate each split independently (still leakage-safe).

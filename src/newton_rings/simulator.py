@@ -750,7 +750,14 @@ class NewtonRingsSimulator:
         # Prefer passing the effective light config in params['light_cfg'] for reproducibility.
         light_cfg = params.get("light_cfg", None) or {"mode": str(params.get("light_mode", "narrowband"))}
         spec_num = int(params.get("spectral_num_samples", params.get("white_num_samples", 21)))
-        wl, w_s, spec_meta = build_spd(cfg=light_cfg, fallback_center_m=wavelength_m, num_samples=spec_num)
+        wl, w_s, spec_meta = build_spd(cfg=light_cfg, fallback_center_m=wavelength_m, num_samples=spec_num, rng=rng)
+        # For benchmark semantics: set the reference wavelength to the *effective center*
+        # of the sampled spectrum so that downstream tasks/baselines have a consistent λ.
+        if isinstance(spec_meta, dict) and "center_m" in spec_meta:
+            try:
+                params["wavelength_m"] = float(spec_meta["center_m"])
+            except Exception:
+                pass
         wl_ref = float(params.get("white_center_wavelength_m", wavelength_m))
 
         # --- Camera QE (RGB response) ---

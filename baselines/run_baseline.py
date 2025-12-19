@@ -19,7 +19,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -61,9 +61,12 @@ def run_on_split(
     split: str,
     output_dir: Path,
     track: str = "image",
+    labels_dir: Optional[Path] = None,
+    protocol: Optional[str] = None,
+    train_track: Optional[str] = None,
 ) -> List[Prediction]:
     """Run baseline method on a single split."""
-    labels_path = dataset_dir / "labels" / f"{split}.jsonl"
+    labels_path = (labels_dir if labels_dir is not None else (dataset_dir / "labels")) / f"{split}.jsonl"
     
     if not labels_path.exists():
         print(f"[Warning] Labels not found for split '{split}', skipping.")
@@ -102,6 +105,9 @@ def run_on_split(
             refractive_index=refractive_index,
             index=index,
         )
+        # Attach protocol metadata into prediction dict for downstream evaluation/reporting.
+        # Note: BaselineMethod.Prediction is a dataclass, but we can inject extra fields by
+        # overriding to_dict() at write time (see below).
         predictions.append(pred)
     
     # Save predictions
@@ -110,7 +116,14 @@ def run_on_split(
     
     with output_path.open("w", encoding="utf-8") as f:
         for pred in predictions:
-            f.write(json.dumps(pred.to_dict(), ensure_ascii=False) + "\n")
+            d = pred.to_dict()
+            d["split"] = str(split)
+            d["input_track"] = str(track).lower()
+            if protocol is not None:
+                d["protocol"] = str(protocol)
+            if train_track is not None:
+                d["train_track"] = str(train_track).lower()
+            f.write(json.dumps(d, ensure_ascii=False) + "\n")
     
     print(f"[{method.name}] Saved {len(predictions)} predictions to {output_path}")
     
@@ -139,8 +152,21 @@ def main():
     )
     parser.add_argument(
         "--track", type=str, default="image",
-        choices=["image", "srgb", "raw"],
+        choices=["image", "srgb", "raw", "fft"],
         help="Which observation to run on: legacy image, v3 srgb, or v3 raw"
+    )
+    parser.add_argument(
+        "--labels_dir", type=str, default=None,
+        help="Optional labels directory (default: DATASET_DIR/labels). Useful for protocol views."
+    )
+    parser.add_argument(
+        "--protocol", type=str, default=None,
+        help="Optional protocol name to embed in prediction files (for reporting)."
+    )
+    parser.add_argument(
+        "--train_track", type=str, default=None,
+        choices=["image", "srgb", "raw", "fft"],
+        help="Optional training track name to embed in prediction files (for cross-track reporting)."
     )
     
     # Method-specific parameters
@@ -160,11 +186,21 @@ def main():
     
     dataset_dir = Path(args.dataset_dir)
     output_dir = Path(args.output_dir)
+    labels_dir = Path(args.labels_dir) if args.labels_dir else None
     splits = [s.strip() for s in args.splits.split(",")]
     
     # Run on each split
     for split in splits:
-        run_on_split(method, dataset_dir, split, output_dir, track=str(args.track))
+        run_on_split(
+            method,
+            dataset_dir,
+            split,
+            output_dir,
+            track=str(args.track),
+            labels_dir=labels_dir,
+            protocol=args.protocol,
+            train_track=args.train_track,
+        )
     
     print(f"\n[Done] Predictions saved to {output_dir}/")
     print(f"Run evaluation with:")

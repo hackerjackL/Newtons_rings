@@ -17,7 +17,7 @@ import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -30,6 +30,17 @@ def _iter_jsonl(path: Path) -> Iterable[Dict]:
             if not line:
                 continue
             yield json.loads(line)
+
+
+def _get_nested(d: Dict, keys: Tuple[str, ...], default: str = "unknown") -> str:
+    cur = d
+    for k in keys:
+        if not isinstance(cur, dict) or k not in cur:
+            return default
+        cur = cur.get(k)
+    if cur is None:
+        return default
+    return str(cur)
 
 
 @dataclass(frozen=True)
@@ -48,11 +59,24 @@ class GroundTruth:
     camera_cfa_pattern: str  # RGGB/BGGR/GRBG/GBRG/none
     policy: str          # iid / ood / unknown
     gt_ring_radii_px: Optional[List[float]]  # optional T3 GT (first K radii)
+    gt_fringe_radii_px: Optional[List[float]]  # T4 GT: in-FOV ring radii (eq radii)
+    view_protocol: str   # optional protocol view name
+    view_track: str      # optional view track name (raw/srgb/image)
+    domains: Dict        # v3 diagnosable domains (may be empty)
+    domain_light_family: str
+    domain_light_shape: str
+    domain_light_bandwidth_bin: str
+    domain_cam_profile: str
+    domain_optics_psf_model: str
+    domain_isp_tone_curve: str
+    domain_sensor_instance: str
+    domain_track: str
 
 
-def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
+def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path] = None) -> Dict[int, GroundTruth]:
     """Load ground truth from labels JSONL file."""
-    labels_path = dataset_dir / "labels" / f"{split}.jsonl"
+    labels_root = labels_dir if labels_dir is not None else (dataset_dir / "labels")
+    labels_path = labels_root / f"{split}.jsonl"
     result: Dict[int, GroundTruth] = {}
     
     for obj in _iter_jsonl(labels_path):
@@ -61,6 +85,19 @@ def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
         rr = obj.get("ring_radii_px", {}) or {}
         rings = rr.get("rings", []) if isinstance(rr, dict) else []
         gt_radii = [float(x.get("r_px")) for x in rings if isinstance(x, dict) and "r_px" in x]
+
+        # T4 GT: prefer fringe_gt.rings_in_fov (axis-aware) if present
+        gt_fringe = None
+        fringe = obj.get("fringe_gt", {}) or {}
+        if isinstance(fringe, dict):
+            rif = fringe.get("rings_in_fov", None)
+            if isinstance(rif, list) and rif:
+                rr2 = []
+                for r in rif:
+                    if isinstance(r, dict) and "r_eq_px" in r:
+                        rr2.append(float(r["r_eq_px"]))
+                if rr2:
+                    gt_fringe = rr2
         # Spectrum id (v3): stored in sim_params.light_spectrum_meta
         ls = sp.get("light_spectrum_meta", {}) if isinstance(sp, dict) else {}
         if isinstance(ls, dict):
@@ -76,6 +113,26 @@ def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
         x0 = (w - 1) / 2.0 + dx
         y0 = (h - 1) / 2.0 + dy
         
+        view = obj.get("view", {}) or {}
+        view_protocol = "none"
+        view_track = "image"
+        if isinstance(view, dict) and view:
+            view_protocol = str(view.get("protocol", "none"))
+            view_track = str(view.get("track", "image")).lower()
+
+        domains = obj.get("domains", {}) or {}
+        if not isinstance(domains, dict):
+            domains = {}
+
+        dom_light_family = _get_nested(domains, ("light", "family_id"), default="unknown")
+        dom_light_shape = _get_nested(domains, ("light", "shape"), default="unknown")
+        dom_light_bw = _get_nested(domains, ("light", "bandwidth_bin"), default="unknown")
+        dom_cam_prof = _get_nested(domains, ("cam", "profile_id"), default=str(sp.get("camera_rgb_profile", "none")))
+        dom_optics = _get_nested(domains, ("optics", "psf_model"), default=str(sp.get("psf_model", "unknown")))
+        dom_isp = _get_nested(domains, ("isp", "tone_curve"), default=str((sp.get("isp_cfg", {}) or {}).get("tone_curve", "unknown")))
+        dom_sensor_inst = _get_nested(domains, ("sensor", "instance_id"), default=str(sp.get("camera_instance_id", "none")))
+        dom_track = _get_nested(domains, ("track",), default=view_track)
+
         gt = GroundTruth(
             split=str(obj["split"]),
             index=int(obj["index"]),
@@ -90,6 +147,18 @@ def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
             camera_cfa_pattern=str(sp.get("camera_cfa_pattern", "none")),
             policy=str(obj.get("policy", "unknown")),
             gt_ring_radii_px=gt_radii,
+            gt_fringe_radii_px=gt_fringe,
+            view_protocol=view_protocol,
+            view_track=view_track,
+            domains=domains,
+            domain_light_family=dom_light_family,
+            domain_light_shape=dom_light_shape,
+            domain_light_bandwidth_bin=dom_light_bw,
+            domain_cam_profile=dom_cam_prof,
+            domain_optics_psf_model=dom_optics,
+            domain_isp_tone_curve=dom_isp,
+            domain_sensor_instance=dom_sensor_inst,
+            domain_track=dom_track,
         )
         result[gt.index] = gt
     
@@ -103,6 +172,21 @@ def _load_predictions_file(path: Path) -> Dict[int, Dict]:
         idx = int(obj["index"])
         result[idx] = obj
     return result
+
+
+def _pred_field_uniques(predictions: Dict[int, Dict], keys: Tuple[str, ...]) -> Dict[str, List[str]]:
+    """
+    Collect unique string values for selected keys from prediction dicts.
+    Used to surface protocol metadata (train_track/input_track/protocol) in reports.
+    """
+    out: Dict[str, List[str]] = {}
+    for k in keys:
+        vals = set()
+        for p in predictions.values():
+            if k in p and p[k] is not None:
+                vals.add(str(p[k]))
+        out[k] = sorted(vals)
+    return out
 
 
 def _load_predictions(
@@ -147,6 +231,11 @@ def _evaluate_group(
     ring_mae = []
     ring_count_pred = []
     ring_count_gt = []
+    # T4: fringe detection metrics (ring radii as a detection set)
+    t4_prec = []
+    t4_rec = []
+    t4_f1 = []
+    t4_mae_matched = []
     missing = 0
     
     for gt in ground_truths:
@@ -177,6 +266,44 @@ def _evaluate_group(
                     ring_mae.append(float(np.mean(np.abs(pred_r[:k] - gt_r[:k]))))
                     ring_count_pred.append(int(pred_r.size))
                     ring_count_gt.append(int(gt_r.size))
+
+        # T4: fringe detection (Precision/Recall/F1) using in-FOV GT when available
+        if "pred_ring_radii_px" in pred:
+            pr = pred.get("pred_ring_radii_px", None)
+            if isinstance(pr, list):
+                pred_r = np.array([float(x) for x in pr], dtype=np.float64)
+                gt_list = gt.gt_fringe_radii_px if gt.gt_fringe_radii_px is not None else gt.gt_ring_radii_px
+                if gt_list is not None and isinstance(gt_list, list) and gt_list:
+                    gt_r = np.array([float(x) for x in gt_list], dtype=np.float64)
+                    pred_r = np.sort(pred_r)
+                    gt_r = np.sort(gt_r)
+                    tol = float(pred.get("t4_match_tol_px", 2.0))
+                    i = 0
+                    j = 0
+                    tp = 0
+                    abs_err = []
+                    # two-pointer matching
+                    while i < pred_r.size and j < gt_r.size:
+                        d = float(pred_r[i] - gt_r[j])
+                        if abs(d) <= tol:
+                            tp += 1
+                            abs_err.append(abs(d))
+                            i += 1
+                            j += 1
+                        elif d < -tol:
+                            i += 1
+                        else:
+                            j += 1
+                    fp = int(pred_r.size) - int(tp)
+                    fn = int(gt_r.size) - int(tp)
+                    prec = float(tp / max(tp + fp, 1))
+                    rec = float(tp / max(tp + fn, 1))
+                    f1 = float(2.0 * prec * rec / max(prec + rec, 1e-12))
+                    t4_prec.append(prec)
+                    t4_rec.append(rec)
+                    t4_f1.append(f1)
+                    if abs_err:
+                        t4_mae_matched.append(float(np.mean(np.array(abs_err, dtype=np.float64))))
     
     out = {
         "missing": int(missing),
@@ -187,6 +314,12 @@ def _evaluate_group(
         out["ring_radii_px_mae"] = _compute_summary_stats(np.array(ring_mae, dtype=np.float64))
         out["ring_count_pred"] = _compute_summary_stats(np.array(ring_count_pred, dtype=np.float64))
         out["ring_count_gt"] = _compute_summary_stats(np.array(ring_count_gt, dtype=np.float64))
+    if t4_f1:
+        out["t4_fringe_precision"] = _compute_summary_stats(np.array(t4_prec, dtype=np.float64))
+        out["t4_fringe_recall"] = _compute_summary_stats(np.array(t4_rec, dtype=np.float64))
+        out["t4_fringe_f1"] = _compute_summary_stats(np.array(t4_f1, dtype=np.float64))
+    if t4_mae_matched:
+        out["t4_fringe_mae_matched_px"] = _compute_summary_stats(np.array(t4_mae_matched, dtype=np.float64))
     return out
 
 
@@ -210,11 +343,16 @@ def main() -> None:
         "--output", type=str, default=None,
         help="Output path for evaluation report (JSON). If not specified, prints to stdout."
     )
+    parser.add_argument(
+        "--labels_dir", type=str, default=None,
+        help="Optional labels directory (default: DATASET_DIR/labels). Useful for protocol views."
+    )
     args = parser.parse_args()
 
     dataset_dir = Path(args.dataset_dir)
     pred_dir = Path(args.pred_dir) if args.pred_dir else None
     pred_file = Path(args.pred_file) if args.pred_file else None
+    labels_dir = Path(args.labels_dir) if args.labels_dir else None
 
     # Prefer manifest.json if present (supports v3 named_splits)
     manifest_path = dataset_dir / "manifest.json"
@@ -232,16 +370,18 @@ def main() -> None:
     }
 
     for split in splits:
-        labels_path = dataset_dir / "labels" / f"{split}.jsonl"
+        labels_root = labels_dir if labels_dir is not None else (dataset_dir / "labels")
+        labels_path = labels_root / f"{split}.jsonl"
         if not labels_path.exists():
             continue
             
-        gt_map = _load_ground_truth(dataset_dir, split)
+        gt_map = _load_ground_truth(dataset_dir, split, labels_dir=labels_dir)
         predictions = _load_predictions(dataset_dir, pred_dir, pred_file, split)
         ground_truths = list(gt_map.values())
 
         # Overall metrics for this split
         split_report = {
+            "pred_metadata": _pred_field_uniques(predictions, keys=("protocol", "train_track", "input_track")),
             "overall": _evaluate_group(ground_truths, predictions),
             "by_light_mode": {},
             "by_spectrum_id": {},
@@ -250,6 +390,17 @@ def main() -> None:
             "by_camera_sensor": {},
             "by_cfa_pattern": {},
             "by_policy": {},
+            "by_view_protocol": {},
+            "by_view_track": {},
+            # v3 diagnosable domains (may be empty on legacy datasets)
+            "by_domain_light_family": {},
+            "by_domain_light_shape": {},
+            "by_domain_light_bandwidth_bin": {},
+            "by_domain_cam_profile": {},
+            "by_domain_optics_psf_model": {},
+            "by_domain_isp_tone_curve": {},
+            "by_domain_sensor_instance": {},
+            "by_domain_track": {},
         }
 
         # Group by light_mode
@@ -302,6 +453,38 @@ def main() -> None:
             by_policy.setdefault(gt.policy, []).append(gt)
         for policy, gts in by_policy.items():
             split_report["by_policy"][policy] = _evaluate_group(gts, predictions)
+
+        # Group by view protocol
+        by_vp: Dict[str, List[GroundTruth]] = {}
+        for gt in ground_truths:
+            by_vp.setdefault(gt.view_protocol, []).append(gt)
+        for vp, gts in by_vp.items():
+            split_report["by_view_protocol"][vp] = _evaluate_group(gts, predictions)
+
+        # Group by view track
+        by_vt: Dict[str, List[GroundTruth]] = {}
+        for gt in ground_truths:
+            by_vt.setdefault(gt.view_track, []).append(gt)
+        for vt, gts in by_vt.items():
+            split_report["by_view_track"][vt] = _evaluate_group(gts, predictions)
+
+        # v3: Group by domains.* (if present)
+        def _group_and_eval(key_fn, out_key: str) -> None:
+            groups2: Dict[str, List[GroundTruth]] = {}
+            for gt in ground_truths:
+                k = str(key_fn(gt) or "unknown")
+                groups2.setdefault(k, []).append(gt)
+            for k, gts in groups2.items():
+                split_report[out_key][k] = _evaluate_group(gts, predictions)
+
+        _group_and_eval(lambda gt: gt.domain_light_family, "by_domain_light_family")
+        _group_and_eval(lambda gt: gt.domain_light_shape, "by_domain_light_shape")
+        _group_and_eval(lambda gt: gt.domain_light_bandwidth_bin, "by_domain_light_bandwidth_bin")
+        _group_and_eval(lambda gt: gt.domain_cam_profile, "by_domain_cam_profile")
+        _group_and_eval(lambda gt: gt.domain_optics_psf_model, "by_domain_optics_psf_model")
+        _group_and_eval(lambda gt: gt.domain_isp_tone_curve, "by_domain_isp_tone_curve")
+        _group_and_eval(lambda gt: gt.domain_sensor_instance, "by_domain_sensor_instance")
+        _group_and_eval(lambda gt: gt.domain_track, "by_domain_track")
 
         report["splits"][split] = split_report
 
