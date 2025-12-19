@@ -41,6 +41,11 @@ class GroundTruth:
     x0_px: float         # Center x-coordinate (pixels)
     y0_px: float         # Center y-coordinate (pixels)
     light_mode: str      # Light source mode
+    light_spectrum_id: str  # spectrum template id (or unknown)
+    camera_mode: str     # gray / rgb
+    camera_profile: str  # camera response profile id (or "none")
+    camera_sensor: str   # none / bayer
+    camera_cfa_pattern: str  # RGGB/BGGR/GRBG/GBRG/none
     policy: str          # iid / ood / unknown
 
 
@@ -51,6 +56,12 @@ def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
     
     for obj in _iter_jsonl(labels_path):
         sp = obj["sim_params"]
+        # Spectrum id (v3): stored in sim_params.light_spectrum_meta
+        ls = sp.get("light_spectrum_meta", {}) if isinstance(sp, dict) else {}
+        if isinstance(ls, dict):
+            spectrum_id = str(ls.get("spectrum_id", ls.get("spectrum", "unknown")))
+        else:
+            spectrum_id = "unknown"
         w = float(sp["image_width"])
         h = float(sp["image_height"])
         dx = float(sp.get("center_dx_px", 0.0))
@@ -67,6 +78,11 @@ def _load_ground_truth(dataset_dir: Path, split: str) -> Dict[int, GroundTruth]:
             x0_px=float(x0),
             y0_px=float(y0),
             light_mode=str(sp.get("light_mode", "unknown")),
+            light_spectrum_id=spectrum_id,
+            camera_mode=str(sp.get("camera_mode", "gray")),
+            camera_profile=str(sp.get("camera_rgb_profile", "none")),
+            camera_sensor=str(sp.get("camera_sensor", "none")),
+            camera_cfa_pattern=str(sp.get("camera_cfa_pattern", "none")),
             policy=str(obj.get("policy", "unknown")),
         )
         result[gt.index] = gt
@@ -193,6 +209,11 @@ def main() -> None:
         split_report = {
             "overall": _evaluate_group(ground_truths, predictions),
             "by_light_mode": {},
+            "by_spectrum_id": {},
+            "by_camera_mode": {},
+            "by_camera_profile": {},
+            "by_camera_sensor": {},
+            "by_cfa_pattern": {},
             "by_policy": {},
         }
 
@@ -202,6 +223,43 @@ def main() -> None:
             by_light.setdefault(gt.light_mode, []).append(gt)
         for light_mode, gts in by_light.items():
             split_report["by_light_mode"][light_mode] = _evaluate_group(gts, predictions)
+
+        # Group by spectrum_id (v3)
+        by_spd: Dict[str, List[GroundTruth]] = {}
+        for gt in ground_truths:
+            by_spd.setdefault(gt.light_spectrum_id, []).append(gt)
+        for sid, gts in by_spd.items():
+            split_report["by_spectrum_id"][sid] = _evaluate_group(gts, predictions)
+
+        # Group by camera_mode
+        by_cam_mode: Dict[str, List[GroundTruth]] = {}
+        for gt in ground_truths:
+            by_cam_mode.setdefault(gt.camera_mode, []).append(gt)
+        for cam_mode, gts in by_cam_mode.items():
+            split_report["by_camera_mode"][cam_mode] = _evaluate_group(gts, predictions)
+
+        # Group by camera_profile (meaningful mainly for RGB)
+        by_cam_prof: Dict[str, List[GroundTruth]] = {}
+        for gt in ground_truths:
+            key = gt.camera_profile if gt.camera_mode in ("rgb", "color", "colour") else "none"
+            by_cam_prof.setdefault(key, []).append(gt)
+        for prof, gts in by_cam_prof.items():
+            split_report["by_camera_profile"][prof] = _evaluate_group(gts, predictions)
+
+        # Group by camera_sensor
+        by_sensor: Dict[str, List[GroundTruth]] = {}
+        for gt in ground_truths:
+            by_sensor.setdefault(gt.camera_sensor, []).append(gt)
+        for sname, gts in by_sensor.items():
+            split_report["by_camera_sensor"][sname] = _evaluate_group(gts, predictions)
+
+        # Group by CFA pattern (meaningful mainly for Bayer)
+        by_pat: Dict[str, List[GroundTruth]] = {}
+        for gt in ground_truths:
+            key = gt.camera_cfa_pattern if gt.camera_sensor in ("bayer", "cfa") else "none"
+            by_pat.setdefault(key, []).append(gt)
+        for pat, gts in by_pat.items():
+            split_report["by_cfa_pattern"][pat] = _evaluate_group(gts, predictions)
 
         # Group by policy (iid/ood)
         by_policy: Dict[str, List[GroundTruth]] = {}

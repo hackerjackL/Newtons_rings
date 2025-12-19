@@ -47,10 +47,22 @@ def save_png_uint(img: np.ndarray, path: Path) -> None:
         path: Output file path
     """
     ensure_dir(path.parent)
-    if img.dtype == np.uint16:
+    # Grayscale 16-bit
+    if img.ndim == 2 and img.dtype == np.uint16:
         Image.fromarray(img, mode="I;16").save(path)
-    else:
-        Image.fromarray(img).save(path)
+        return
+
+    # RGB is saved as uint8 PNG for broad compatibility.
+    if img.ndim == 3 and img.shape[2] == 3:
+        if img.dtype != np.uint8:
+            img8 = np.clip(img.astype(np.float64), 0, 255).astype(np.uint8)
+        else:
+            img8 = img
+        Image.fromarray(img8, mode="RGB").save(path)
+        return
+
+    # Default: 8-bit grayscale
+    Image.fromarray(img).save(path)
 
 
 def append_jsonl(path: Path, obj: Dict[str, Any]) -> None:

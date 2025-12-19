@@ -18,10 +18,16 @@ License: MIT
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Dict, Tuple, Union
 
 import numpy as np
 from scipy.ndimage import gaussian_filter
+from scipy.signal import fftconvolve
+
+from newton_rings.camera_profiles import build_camera_response, get_camera_rgb_response
+from newton_rings.isp import ISPConfig, linear_rgb_to_srgb_uint8
+from newton_rings.light_sources import build_spd
+from newton_rings.sensor_fpn import apply_fpn, make_fpn
 
 
 @dataclass(frozen=True)
@@ -44,21 +50,169 @@ def _make_grid(
     w: int,
     pixel_size_m: float,
     center_xy_px: Tuple[float, float]
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Create coordinate grids for simulation.
     
     Returns:
         xx: x-coordinates in pixels
         yy: y-coordinates in pixels
-        r: radial distance from center in meters
+        dx_m: x-offset from center in meters
+        dy_m: y-offset from center in meters
+        r_m: radial distance from center in meters
     """
     yy, xx = np.indices((h, w), dtype=np.float64)
     cx, cy = center_xy_px
-    dx = (xx - cx) * pixel_size_m
-    dy = (yy - cy) * pixel_size_m
-    r = np.sqrt(dx * dx + dy * dy)
-    return xx, yy, r
+    dx_m = (xx - cx) * pixel_size_m
+    dy_m = (yy - cy) * pixel_size_m
+    r_m = np.sqrt(dx_m * dx_m + dy_m * dy_m)
+    return xx, yy, dx_m, dy_m, r_m
+
+
+def _airy_kernel(radius_px: int, first_zero_radius_px: float) -> np.ndarray:
+    """
+    Create an Airy disk PSF kernel (intensity), normalized to sum=1.
+
+    Args:
+        radius_px: Kernel radius in pixels (kernel size = 2*radius_px+1)
+        first_zero_radius_px: Radius (px) of the first zero (controls width)
+    """
+    radius_px = int(max(1, radius_px))
+    r0 = float(max(first_zero_radius_px, 1e-3))
+    yy, xx = np.indices((2 * radius_px + 1, 2 * radius_px + 1), dtype=np.float64)
+    cy = cx = float(radius_px)
+    rr = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    x = np.pi * rr / r0
+
+    # j1(x)/x with safe handling at x=0
+    # Using numpy's sinc-like trick isn't available for j1, so do piecewise.
+    from scipy.special import j1  # local import to avoid heavy import at module load
+
+    out = np.empty_like(x, dtype=np.float64)
+    m0 = x < 1e-8
+    out[m0] = 1.0
+    xm = x[~m0]
+    out[~m0] = (2.0 * j1(xm) / xm) ** 2
+
+    s = float(np.sum(out))
+    if s <= 0:
+        out[:] = 0.0
+        out[radius_px, radius_px] = 1.0
+        return out
+    return (out / s).astype(np.float64)
+
+
+def _apply_psf_blur(img01: np.ndarray, sigma_px: float, psf_model: str, airy_first_zero_px: float) -> np.ndarray:
+    """
+    Apply PSF blur without mixing color channels.
+
+    Args:
+        img01: (H,W) or (H,W,3) float in [0,1]
+        sigma_px: Gaussian sigma if psf_model='gaussian'
+        psf_model: 'gaussian' or 'airy'
+        airy_first_zero_px: controls Airy width (first zero radius in px)
+    """
+    psf_model = str(psf_model or "gaussian").lower()
+    if psf_model in ("gaussian", "gauss"):
+        if sigma_px <= 0:
+            return img01
+        if img01.ndim == 2:
+            return gaussian_filter(img01, sigma=float(sigma_px), mode="reflect")
+        return gaussian_filter(img01, sigma=(float(sigma_px), float(sigma_px), 0.0), mode="reflect")
+
+    if psf_model in ("airy", "airy_disk"):
+        # Kernel radius ~ 3 * first_zero
+        r = int(max(3, int(np.ceil(3.0 * float(airy_first_zero_px)))))
+        k = _airy_kernel(radius_px=r, first_zero_radius_px=float(airy_first_zero_px))
+        if img01.ndim == 2:
+            return fftconvolve(img01, k, mode="same").astype(np.float64)
+        out = np.empty_like(img01, dtype=np.float64)
+        for c in range(3):
+            out[..., c] = fftconvolve(img01[..., c], k, mode="same")
+        return out.astype(np.float64)
+
+    # Unknown model → no blur
+    return img01
+
+
+def _bayer_mask(pattern: str, h: int, w: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Create boolean masks for an RGGB-like Bayer pattern.
+
+    Returns:
+        (mask_r, mask_g, mask_b) each shape (H,W)
+    """
+    pat = str(pattern or "RGGB").upper()
+    if pat not in ("RGGB", "BGGR", "GRBG", "GBRG"):
+        pat = "RGGB"
+    yy, xx = np.indices((h, w))
+    y0 = (yy % 2).astype(np.int32)
+    x0 = (xx % 2).astype(np.int32)
+
+    # Map 2x2 positions to channels
+    # RGGB: [R G; G B]
+    if pat == "RGGB":
+        r = (y0 == 0) & (x0 == 0)
+        g = ((y0 == 0) & (x0 == 1)) | ((y0 == 1) & (x0 == 0))
+        b = (y0 == 1) & (x0 == 1)
+    elif pat == "BGGR":
+        b = (y0 == 0) & (x0 == 0)
+        g = ((y0 == 0) & (x0 == 1)) | ((y0 == 1) & (x0 == 0))
+        r = (y0 == 1) & (x0 == 1)
+    elif pat == "GRBG":
+        g = ((y0 == 0) & (x0 == 0)) | ((y0 == 1) & (x0 == 1))
+        r = (y0 == 0) & (x0 == 1)
+        b = (y0 == 1) & (x0 == 0)
+    else:  # GBRG
+        g = ((y0 == 0) & (x0 == 0)) | ((y0 == 1) & (x0 == 1))
+        b = (y0 == 0) & (x0 == 1)
+        r = (y0 == 1) & (x0 == 0)
+
+    return r, g, b
+
+
+def _rgb_to_bayer_mosaic(rgb01: np.ndarray, pattern: str) -> np.ndarray:
+    """Convert (H,W,3) RGB to (H,W) Bayer mosaic (single plane)."""
+    h, w, _ = rgb01.shape
+    mr, mg, mb = _bayer_mask(pattern, h, w)
+    mos = np.zeros((h, w), dtype=np.float64)
+    mos[mr] = rgb01[..., 0][mr]
+    mos[mg] = rgb01[..., 1][mg]
+    mos[mb] = rgb01[..., 2][mb]
+    return mos
+
+
+def _demosaic_bilinear(mosaic01: np.ndarray, pattern: str) -> np.ndarray:
+    """
+    Very fast bilinear demosaicing for Bayer mosaic.
+
+    This is intentionally simple (benchmark baseline ISP). It creates realistic
+    color artifacts that matter for robustness.
+    """
+    h, w = mosaic01.shape
+    mr, mg, mb = _bayer_mask(pattern, h, w)
+
+    r = np.zeros((h, w), dtype=np.float64)
+    g = np.zeros((h, w), dtype=np.float64)
+    b = np.zeros((h, w), dtype=np.float64)
+    r[mr] = mosaic01[mr]
+    g[mg] = mosaic01[mg]
+    b[mb] = mosaic01[mb]
+
+    # Simple interpolation by normalized box blur of known samples
+    k = np.array([[0.25, 0.5, 0.25],
+                  [0.5,  1.0, 0.5 ],
+                  [0.25, 0.5, 0.25]], dtype=np.float64)
+
+    def _interp(chan: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        num = fftconvolve(chan, k, mode="same")
+        den = fftconvolve(mask.astype(np.float64), k, mode="same")
+        return num / np.maximum(den, 1e-12)
+
+    r = _interp(r, mr)
+    g = _interp(g, mg)
+    b = _interp(b, mb)
+    return np.stack([r, g, b], axis=-1).astype(np.float64)
 
 
 def _apply_illumination(
@@ -78,7 +232,10 @@ def _apply_illumination(
     - Radial gradient: radial·r²
     - Vignetting: 1 - vignetting_strength·r²
     """
-    h, w = img.shape
+    if img.ndim == 2:
+        h, w = img.shape
+    else:
+        h, w = img.shape[:2]
     # Normalized coordinates [-1, 1]
     x = (xx / max(w - 1, 1)) * 2.0 - 1.0
     y = (yy / max(h - 1, 1)) * 2.0 - 1.0
@@ -92,7 +249,10 @@ def _apply_illumination(
     vign = 1.0 - vignetting_strength * r2
     vign = np.clip(vign, 0.0, 1.0)
 
-    return img * grad * vign
+    scale = (grad * vign).astype(np.float64)
+    if img.ndim == 2:
+        return img * scale
+    return img * scale[..., None]
 
 
 def _apply_occlusion(
@@ -112,7 +272,10 @@ def _apply_occlusion(
     if rng.random() >= probability:
         return img
     
-    h, w = img.shape
+    if img.ndim == 2:
+        h, w = img.shape
+    else:
+        h, w = img.shape[:2]
     n_blobs = int(rng.integers(num_blobs_min, num_blobs_max + 1))
     yy, xx = np.indices((h, w))
     mask = np.ones((h, w), dtype=np.float64)
@@ -125,16 +288,18 @@ def _apply_occlusion(
         alpha = float(rng.uniform(0.2, 0.8))
         mask[blob] *= alpha
     
-    return img * mask
+    if img.ndim == 2:
+        return img * mask
+    return img * mask[..., None]
 
 
 def _apply_camera_noise(
     img01: np.ndarray,
     rng: np.random.Generator,
-    photons_per_pixel: float,
-    read_noise_e: float,
-    dark_offset: float,
-    saturation_level: float,
+    photons_per_pixel: Union[float, np.ndarray],
+    read_noise_e: Union[float, np.ndarray],
+    dark_offset: Union[float, np.ndarray],
+    saturation_level: Union[float, np.ndarray],
 ) -> np.ndarray:
     """
     Apply realistic camera noise model.
@@ -147,20 +312,34 @@ def _apply_camera_noise(
     """
     img01 = _safe_clip01(img01)
 
+    # Broadcast scalars / (3,) arrays to image shape
+    def _bcast(v: Union[float, np.ndarray]) -> np.ndarray:
+        a = np.asarray(v, dtype=np.float64)
+        if img01.ndim == 2:
+            return np.broadcast_to(a, img01.shape).astype(np.float64)
+        # RGB: accept scalar or (3,)
+        if a.ndim == 0:
+            return np.full(img01.shape, float(a), dtype=np.float64)
+        if a.shape == (3,):
+            return np.broadcast_to(a.reshape(1, 1, 3), img01.shape).astype(np.float64)
+        return np.broadcast_to(a, img01.shape).astype(np.float64)
+
     # Dark current / bias offset
-    img01 = _safe_clip01(img01 + dark_offset)
+    img01 = _safe_clip01(img01 + _bcast(dark_offset))
 
     # Saturation (full-well / ADC clipping)
-    img01 = np.clip(img01, 0.0, float(saturation_level))
+    img01 = np.clip(img01, 0.0, _bcast(saturation_level))
 
     # Poisson shot noise
-    lam = img01 * photons_per_pixel
+    ppp = _bcast(photons_per_pixel)
+    lam = img01 * ppp
     lam = np.clip(lam, 0.0, 1e9)
-    shot = rng.poisson(lam=lam).astype(np.float64) / max(photons_per_pixel, 1e-12)
+    shot = rng.poisson(lam=lam).astype(np.float64) / np.maximum(ppp, 1e-12)
 
     # Gaussian read noise
-    if read_noise_e > 0:
-        noise_sigma = read_noise_e / max(photons_per_pixel, 1e-12)
+    rne = _bcast(read_noise_e)
+    if float(np.max(rne)) > 0:
+        noise_sigma = rne / np.maximum(ppp, 1e-12)
         shot = shot + rng.normal(loc=0.0, scale=noise_sigma, size=img01.shape)
 
     return _safe_clip01(shot)
@@ -177,7 +356,8 @@ def _to_uint(img01: np.ndarray, bit_depth: int, gamma: float) -> np.ndarray:
         g = float(gamma)
         img01 = np.power(img01, 1.0 / g)
     levels = int(2**bit_depth - 1)
-    return (img01 * levels + 0.5).astype(np.uint16 if bit_depth > 8 else np.uint8)
+    out = (img01 * levels + 0.5)
+    return out.astype(np.uint16 if bit_depth > 8 else np.uint8)
 
 
 def _gaussian_spectrum_weights(
@@ -272,44 +452,83 @@ class NewtonRingsSimulator:
         phi0 = float(params["phase_offset_rad"])      # Phase offset
         V = float(params["visibility"])               # Fringe visibility
 
+        # Camera / output mode
+        camera_mode = str(params.get("camera_mode", "gray")).lower()
+
         # Center position (pixels)
         cx = (w - 1) / 2.0 + float(params.get("center_dx_px", 0.0))
         cy = (h - 1) / 2.0 + float(params.get("center_dy_px", 0.0))
 
-        xx, yy, r = _make_grid(h, w, float(self.image.pixel_size_m), (cx, cy))
+        xx, yy, dx_m, dy_m, r = _make_grid(h, w, float(self.image.pixel_size_m), (cx, cy))
 
-        # Thin film thickness (paraxial approximation): t(r) = t₀ + r²/(2R)
-        t = t0 + (r * r) / (2.0 * max(R, 1e-12))
+        # Thin film thickness (paraxial approximation).
+        # Baseline: t = t0 + r^2/(2R)
+        # v2.0 realism knobs (optional):
+        # - Astigmatism: Rx != Ry => elliptical fringes
+        # - Tilt: linear thickness gradient => mild non-concentricity / asymmetry
+        Rx = float(params.get("curvature_radius_x_m", R))
+        Ry = float(params.get("curvature_radius_y_m", R))
+        tilt_x = float(params.get("tilt_x", 0.0))  # thickness slope (m/m)
+        tilt_y = float(params.get("tilt_y", 0.0))  # thickness slope (m/m)
+        t = t0 + (dx_m * dx_m) / (2.0 * max(Rx, 1e-12)) + (dy_m * dy_m) / (2.0 * max(Ry, 1e-12)) + tilt_x * dx_m + tilt_y * dy_m
+        phase_coeff = (4.0 * np.pi * n) * t  # (h,w), so phi = phase_coeff/λ + phi0
 
         # Intensity scaling parameters
         base = float(params.get("intensity_base", 0.0))
         contrast = float(params.get("intensity_contrast", 1.0))
 
-        # Spectral integration for white light mode
+        # Build wavelength samples + source weights (S(λ))
         if light_mode in ("white", "white_spectrum", "broadband"):
             center = float(params.get("white_center_wavelength_m", wavelength_m))
             fwhm = float(params.get("white_fwhm_m", 2.0e-7))
             num = int(params.get("white_num_samples", 21))
-            wl, wgt = _spectral_grid(center_m=center, fwhm_m=fwhm, num=num)
+            wl, w_s = _spectral_grid(center_m=center, fwhm_m=fwhm, num=num)
+            wl_ref = center
+        else:
+            wl = np.array([float(wavelength_m)], dtype=np.float64)
+            w_s = np.array([1.0], dtype=np.float64)
+            wl_ref = float(wavelength_m)
 
-            # Accumulate cos(φ) weighted by spectral distribution
+        # Ideal interference (L0) in either grayscale or RGB camera mode
+        if camera_mode in ("rgb", "color", "colour"):
+            profile = str(params.get("camera_rgb_profile", "generic_rgb_v1"))
+            Q = get_camera_rgb_response(profile=profile, wavelengths_m=wl)  # (3,N)
+
+            # Per-channel spectral weights: w_c(λ) ∝ S(λ)·Q_c(λ), normalized per channel
+            w_raw = Q * w_s.reshape(1, -1)
+            w_norm = w_raw / (np.sum(w_raw, axis=1, keepdims=True) + 1e-12)  # (3,N)
+
+            cos_acc = np.zeros((3, h, w), dtype=np.float64)
+            for i_lam in range(wl.shape[0]):
+                lam_i = float(wl[i_lam])
+                phi_i = phase_coeff / max(lam_i, 1e-12) + phi0
+                c = np.cos(phi_i)  # (h,w)
+                cos_acc += w_norm[:, i_lam].reshape(3, 1, 1) * c.reshape(1, h, w)
+
+            I_ideal = base + contrast * (0.5 + 0.5 * V * cos_acc)  # (3,h,w)
+            I_ideal = _safe_clip01(I_ideal).transpose(1, 2, 0)  # (h,w,3)
+            phi = phase_coeff / max(wl_ref, 1e-12) + phi0
+        else:
+            # Grayscale intensity measurement (spectral integration for white)
             cos_acc = np.zeros((h, w), dtype=np.float64)
-            for lam_i, wi in zip(wl, wgt):
-                phi_i = (4.0 * np.pi * n / max(float(lam_i), 1e-12)) * t + phi0
+            for lam_i, wi in zip(wl, w_s):
+                phi_i = phase_coeff / max(float(lam_i), 1e-12) + phi0
                 cos_acc += float(wi) * np.cos(phi_i)
-
             I_ideal = base + contrast * (0.5 + 0.5 * V * cos_acc)
             I_ideal = _safe_clip01(I_ideal)
-            
-            # Store reference phase at center wavelength for visualization
-            phi = (4.0 * np.pi * n / max(center, 1e-12)) * t + phi0
-        else:
-            # Monochrome / narrowband: single wavelength
-            phi = (4.0 * np.pi * n / max(wavelength_m, 1e-12)) * t + phi0
-            I_ideal = base + contrast * (0.5 + 0.5 * V * np.cos(phi))
-            I_ideal = _safe_clip01(I_ideal)
+            phi = phase_coeff / max(wl_ref, 1e-12) + phi0
 
         I = I_ideal.copy()
+
+        # Optional camera color processing (WB/CCM) in linear space
+        if camera_mode in ("rgb", "color", "colour"):
+            if bool(params.get("camera_apply_wb", True)):
+                wb = np.asarray(params.get("camera_wb_rgb", [1.0, 1.0, 1.0]), dtype=np.float64).reshape(1, 1, 3)
+                I = _safe_clip01(I * wb)
+            if bool(params.get("camera_apply_ccm", False)):
+                ccm = np.asarray(params.get("camera_ccm", np.eye(3)), dtype=np.float64).reshape(3, 3)
+                I = I @ ccm.T
+                I = _safe_clip01(I)
 
         # L1: Imaging chain
         if layer.upper() in ("L1", "L2"):
@@ -324,30 +543,69 @@ class NewtonRingsSimulator:
             )
             I = _safe_clip01(I)
 
-            # PSF blur (Gaussian approximation)
-            sigma = float(params["blur_sigma_px"])
-            if sigma > 0:
-                I = gaussian_filter(I, sigma=sigma, mode="reflect")
+            # PSF blur (Gaussian / Airy)
+            sigma = float(params.get("blur_sigma_px", 0.0))
+            psf_model = str(params.get("psf_model", "gaussian"))
+            airy_first_zero_px = float(params.get("airy_first_zero_px", 2.2))
+            I = _apply_psf_blur(I, sigma_px=sigma, psf_model=psf_model, airy_first_zero_px=airy_first_zero_px)
 
             # Auto-exposure simulation
             if bool(params.get("auto_exposure", False)):
                 target_mean = float(params.get("target_mean", 0.45))
                 max_gain = float(params.get("max_gain", 8.0))
-                m = float(np.mean(I))
+                if I.ndim == 2:
+                    m = float(np.mean(I))
+                else:
+                    # Luma-based exposure for RGB
+                    m = float(np.mean(0.2126 * I[..., 0] + 0.7152 * I[..., 1] + 0.0722 * I[..., 2]))
                 if m > 1e-6:
                     gain = min(max_gain, target_mean / m)
                     I = _safe_clip01(I * gain)
 
         # L2: Camera chain
         if layer.upper() == "L2":
-            I = _apply_camera_noise(
-                I,
-                rng=rng,
-                photons_per_pixel=float(params["photons_per_pixel"]),
-                read_noise_e=float(params["read_noise_e"]),
-                dark_offset=float(params["dark_offset"]),
-                saturation_level=float(params["saturation_level"]),
-            )
+            # Optional RAW sensor modeling for RGB: Bayer CFA -> noise -> demosaic
+            if I.ndim == 3 and str(params.get("camera_sensor", "none")).lower() in ("bayer", "cfa"):
+                pattern = str(params.get("camera_cfa_pattern", "RGGB"))
+                demosaic = str(params.get("camera_demosaic", "bilinear")).lower()
+                mosaic = _rgb_to_bayer_mosaic(I, pattern=pattern)
+
+                # Apply noise at sensor (single plane)
+                ppp_raw = float(params.get("photons_per_pixel", 1000.0))
+                rne_raw = float(params.get("read_noise_e", 0.0))
+                dko_raw = float(params.get("dark_offset", 0.0))
+                sat_raw = float(params.get("saturation_level", 1.0))
+                mosaic = _apply_camera_noise(
+                    mosaic,
+                    rng=rng,
+                    photons_per_pixel=ppp_raw,
+                    read_noise_e=rne_raw,
+                    dark_offset=dko_raw,
+                    saturation_level=sat_raw,
+                )
+
+                if demosaic in ("bilinear", "linear"):
+                    I = _demosaic_bilinear(mosaic, pattern=pattern)
+                else:
+                    # Unknown demosaic -> nearest (mask-fill + blur) fallback
+                    I = _demosaic_bilinear(mosaic, pattern=pattern)
+
+            # Per-channel noise parameters (optional). If not provided, use scalar values.
+            ppp = params.get("photons_per_pixel_rgb", params.get("photons_per_pixel"))
+            rne = params.get("read_noise_e_rgb", params.get("read_noise_e"))
+            dko = params.get("dark_offset_rgb", params.get("dark_offset"))
+            sat = params.get("saturation_level_rgb", params.get("saturation_level"))
+
+            # If Bayer sensor was used above, noise is already applied at sensor plane.
+            if not (I.ndim == 3 and str(params.get("camera_sensor", "none")).lower() in ("bayer", "cfa")):
+                I = _apply_camera_noise(
+                    I,
+                    rng=rng,
+                    photons_per_pixel=ppp,
+                    read_noise_e=rne,
+                    dark_offset=dko,
+                    saturation_level=sat,
+                )
             I = _apply_occlusion(
                 I,
                 rng=rng,
@@ -358,7 +616,11 @@ class NewtonRingsSimulator:
                 radius_px_max=int(params.get("occlusion_radius_px_max", 0)),
             )
 
-        img_uint = _to_uint(I, bit_depth=int(self.image.bit_depth), gamma=float(self.image.gamma))
+        # RGB output is saved as uint8 PNG (Pillow has limited 16-bit RGB support).
+        bit_depth = int(self.image.bit_depth)
+        if I.ndim == 3 and bit_depth > 8:
+            bit_depth = 8
+        img_uint = _to_uint(I, bit_depth=bit_depth, gamma=float(self.image.gamma))
 
         # Optional intermediate maps for debugging / GT export
         maps: Dict[str, np.ndarray] = {}
@@ -370,3 +632,224 @@ class NewtonRingsSimulator:
             }
 
         return img_uint, maps
+
+    def render_tracks(
+        self,
+        params: Dict,
+        rng: np.random.Generator,
+        tracks: Tuple[str, ...] = ("raw", "srgb"),
+        layer: str = "L2",
+        return_maps: bool = False,
+    ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
+        """
+        v3-style paired rendering: RAW (sensor-linear) and sRGB (ISP-processed).
+
+        This method is designed for top-tier benchmark protocol:
+        - RAW track: after sensor (CFA) noise/offset/saturation/quantization
+        - sRGB track: after a controllable ISP (WB/CCM/tone/sharpen/JPEG-roundtrip)
+
+        Backward compatibility:
+            The legacy `render()` remains unchanged; `render_tracks()` is opt-in.
+
+        Returns:
+            outputs: dict with keys in requested tracks ('raw', 'srgb')
+            maps: optional intermediate maps
+        """
+        tracks = tuple(str(t).lower() for t in (tracks or ()))
+        h, w = int(self.image.height), int(self.image.width)
+
+        # --- Physics GT ---
+        wavelength_m = float(params["wavelength_m"])
+        n = float(params["refractive_index"])
+        R = float(params["curvature_radius_m"])
+        t0 = float(params["t0_m"])
+        phi0 = float(params["phase_offset_rad"])
+        V = float(params["visibility"])
+
+        cx = (w - 1) / 2.0 + float(params.get("center_dx_px", 0.0))
+        cy = (h - 1) / 2.0 + float(params.get("center_dy_px", 0.0))
+        xx, yy, dx_m, dy_m, _r = _make_grid(h, w, float(self.image.pixel_size_m), (cx, cy))
+
+        Rx = float(params.get("curvature_radius_x_m", R))
+        Ry = float(params.get("curvature_radius_y_m", R))
+        tilt_x = float(params.get("tilt_x", 0.0))
+        tilt_y = float(params.get("tilt_y", 0.0))
+        t = t0 + (dx_m * dx_m) / (2.0 * max(Rx, 1e-12)) + (dy_m * dy_m) / (2.0 * max(Ry, 1e-12)) + tilt_x * dx_m + tilt_y * dy_m
+        phase_coeff = (4.0 * np.pi * n) * t  # phi = phase_coeff/λ + phi0
+
+        base = float(params.get("intensity_base", 0.0))
+        contrast = float(params.get("intensity_contrast", 1.0))
+
+        # --- Spectrum (SPD) ---
+        # Prefer passing the effective light config in params['light_cfg'] for reproducibility.
+        light_cfg = params.get("light_cfg", None) or {"mode": str(params.get("light_mode", "narrowband"))}
+        spec_num = int(params.get("spectral_num_samples", params.get("white_num_samples", 21)))
+        wl, w_s, spec_meta = build_spd(cfg=light_cfg, fallback_center_m=wavelength_m, num_samples=spec_num)
+        wl_ref = float(params.get("white_center_wavelength_m", wavelength_m))
+
+        # --- Camera QE (RGB response) ---
+        rgb_cfg = params.get("camera_rgb_cfg", None) or {"profile": str(params.get("camera_rgb_profile", "generic_rgb_v1"))}
+        cam_resp = build_camera_response(rgb_cfg=rgb_cfg, wavelengths_m=wl)
+        Q = cam_resp.response_rgb  # (3,N)
+
+        # Spectral weights per channel: w_c(λ) ∝ SPD(λ)·QE_c(λ)
+        w_raw = Q * w_s.reshape(1, -1)
+        w_norm = w_raw / (np.sum(w_raw, axis=1, keepdims=True) + 1e-12)
+
+        # Complex spectral integral (Re used for intensity; partial coherence naturally reduces contrast)
+        cos_acc = np.zeros((3, h, w), dtype=np.float64)
+        for i_lam in range(wl.shape[0]):
+            lam_i = float(wl[i_lam])
+            phi_i = phase_coeff / max(lam_i, 1e-12) + phi0
+            c = np.cos(phi_i)
+            cos_acc += w_norm[:, i_lam].reshape(3, 1, 1) * c.reshape(1, h, w)
+
+        I_linear = base + contrast * (0.5 + 0.5 * V * cos_acc)  # (3,h,w)
+        I_linear = _safe_clip01(I_linear).transpose(1, 2, 0)  # (h,w,3)
+
+        # --- L1 imaging chain (illumination + PSF) ---
+        if layer.upper() in ("L1", "L2"):
+            I_linear = _apply_illumination(
+                I_linear,
+                xx=xx,
+                yy=yy,
+                vignetting_strength=float(params.get("vignetting_strength", 0.0)),
+                gx=float(params.get("illumination_gx", 0.0)),
+                gy=float(params.get("illumination_gy", 0.0)),
+                radial=float(params.get("illumination_radial", 0.0)),
+            )
+            I_linear = _safe_clip01(I_linear)
+
+            sigma = float(params.get("blur_sigma_px", 0.0))
+            psf_model = str(params.get("psf_model", "gaussian"))
+            airy_first_zero_px = float(params.get("airy_first_zero_px", 2.2))
+            I_linear = _apply_psf_blur(I_linear, sigma_px=sigma, psf_model=psf_model, airy_first_zero_px=airy_first_zero_px)
+            I_linear = _safe_clip01(I_linear)
+
+            if bool(params.get("auto_exposure", False)):
+                target_mean = float(params.get("target_mean", 0.45))
+                max_gain = float(params.get("max_gain", 8.0))
+                m = float(np.mean(0.2126 * I_linear[..., 0] + 0.7152 * I_linear[..., 1] + 0.0722 * I_linear[..., 2]))
+                if m > 1e-6:
+                    gain = min(max_gain, target_mean / m)
+                    I_linear = _safe_clip01(I_linear * gain)
+
+        outputs: Dict[str, np.ndarray] = {}
+
+        # --- L2 sensor + ISP ---
+        if layer.upper() == "L2":
+            sensor = str(params.get("camera_sensor", "bayer")).lower()
+            pattern = str(params.get("camera_cfa_pattern", "RGGB"))
+            demosaic = str(params.get("camera_demosaic", "bilinear")).lower()
+
+            # FPN (instance-level)
+            fpn_enable = bool(params.get("fpn_enable", False))
+            instance_id = int(params.get("camera_instance_id", 0))
+            if fpn_enable:
+                fpn = make_fpn(
+                    base_seed=int(params.get("seed_base", 12345)),
+                    instance_id=instance_id,
+                    h=h,
+                    w=w,
+                    channels=1,  # mosaic plane by default
+                    prnu_sigma=float(params.get("fpn_prnu_sigma", 0.01)),
+                    dsnu_sigma=float(params.get("fpn_dsnu_sigma", 0.002)),
+                    blur_sigma_px=float(params.get("fpn_blur_sigma_px", 8.0)),
+                )
+            else:
+                fpn = None
+
+            # Sensor stage
+            if sensor in ("bayer", "cfa"):
+                mosaic = _rgb_to_bayer_mosaic(I_linear, pattern=pattern)
+                mosaic = apply_fpn(mosaic, fpn=fpn)  # PRNU/DSNU at sensor plane
+
+                mosaic = _apply_camera_noise(
+                    mosaic,
+                    rng=rng,
+                    photons_per_pixel=float(params.get("photons_per_pixel", 1000.0)),
+                    read_noise_e=float(params.get("read_noise_e", 0.0)),
+                    dark_offset=float(params.get("dark_offset", 0.0)),
+                    saturation_level=float(params.get("saturation_level", 1.0)),
+                )
+
+                # RAW track (quantized mosaic)
+                if "raw" in tracks:
+                    raw_bit_depth = int(params.get("raw_bit_depth", 12))
+                    raw_uint = _to_uint(mosaic, bit_depth=min(16, max(8, raw_bit_depth)), gamma=1.0)
+                    if raw_uint.dtype != np.uint16:
+                        raw_uint = raw_uint.astype(np.uint16)
+                    outputs["raw"] = raw_uint
+
+                # Demosaic to linear RGB for ISP
+                if demosaic in ("bilinear", "linear"):
+                    rgb_lin = _demosaic_bilinear(mosaic, pattern=pattern)
+                else:
+                    rgb_lin = _demosaic_bilinear(mosaic, pattern=pattern)
+            else:
+                # Non-Bayer sensor: treat as linear RGB + per-channel noise
+                rgb_lin = _apply_camera_noise(
+                    I_linear,
+                    rng=rng,
+                    photons_per_pixel=params.get("photons_per_pixel_rgb", params.get("photons_per_pixel", 1000.0)),
+                    read_noise_e=params.get("read_noise_e_rgb", params.get("read_noise_e", 0.0)),
+                    dark_offset=params.get("dark_offset_rgb", params.get("dark_offset", 0.0)),
+                    saturation_level=params.get("saturation_level_rgb", params.get("saturation_level", 1.0)),
+                )
+
+            # Occlusion at the very end (applies to both tracks)
+            if bool(params.get("occlusion_probability", 0.0)) > 0:
+                rgb_lin = _apply_occlusion(
+                    rgb_lin,
+                    rng=rng,
+                    probability=float(params.get("occlusion_probability", 0.0)),
+                    num_blobs_min=int(params.get("occlusion_num_blobs_min", 0)),
+                    num_blobs_max=int(params.get("occlusion_num_blobs_max", 0)),
+                    radius_px_min=int(params.get("occlusion_radius_px_min", 0)),
+                    radius_px_max=int(params.get("occlusion_radius_px_max", 0)),
+                )
+
+            # sRGB track via ISP
+            if "srgb" in tracks:
+                isp_cfg = params.get("isp_cfg", {}) or {}
+                isp = ISPConfig(
+                    enable=bool(isp_cfg.get("enable", True)),
+                    tone_curve=str(isp_cfg.get("tone_curve", "gamma")),
+                    gamma=float(isp_cfg.get("gamma", 2.2)),
+                    sharpen_sigma_px=float(isp_cfg.get("sharpen_sigma_px", 0.0)),
+                    sharpen_amount=float(isp_cfg.get("sharpen_amount", 0.0)),
+                    jpeg_roundtrip=bool(isp_cfg.get("jpeg_roundtrip", False)),
+                    jpeg_quality=int(isp_cfg.get("jpeg_quality", 95)),
+                )
+                srgb_uint8 = linear_rgb_to_srgb_uint8(
+                    rgb01_linear=_safe_clip01(rgb_lin),
+                    wb_rgb=params.get("camera_wb_rgb", [1.0, 1.0, 1.0]),
+                    apply_wb=bool(params.get("camera_apply_wb", True)),
+                    ccm=params.get("camera_ccm", np.eye(3)),
+                    apply_ccm=bool(params.get("camera_apply_ccm", False)),
+                    isp=isp,
+                )
+                outputs["srgb"] = srgb_uint8
+
+        maps: Dict[str, np.ndarray] = {}
+        if return_maps:
+            maps = {
+                "t_m": t.astype(np.float32),
+                "phi_rad": (phase_coeff / max(wl_ref, 1e-12) + phi0).astype(np.float32),
+                "ideal_rgb01": I_linear.astype(np.float32),
+                "spectrum_meta": np.array([0.0], dtype=np.float32),  # placeholder (meta stored in params)
+            }
+
+        # Attach lightweight provenance into outputs dict (for caller to write into labels if desired)
+        outputs.setdefault("_meta", {})
+        if isinstance(outputs["_meta"], dict):
+            outputs["_meta"].update(
+                {
+                    "light_spectrum": spec_meta,
+                    "camera_response_id": cam_resp.profile_id,
+                    "camera_response_source": cam_resp.source,
+                    "camera_response_sha256": cam_resp.sha256,
+                }
+            )
+
+        return outputs, maps

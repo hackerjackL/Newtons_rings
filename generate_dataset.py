@@ -48,6 +48,26 @@ from newton_rings.sampling import sample_params  # noqa: E402
 from newton_rings.simulator import ImageSpec, NewtonRingsSimulator  # noqa: E402
 
 
+def _dataset_tracks(cfg: Dict[str, Any]) -> Tuple[str, ...]:
+    """
+    Determine dataset output tracks.
+
+    v1/v2 default: ("srgb",) where 'srgb' maps to legacy single PNG output.
+    v3: ("raw","srgb") to output paired observations.
+    """
+    ds = cfg.get("dataset", {}) or {}
+    tr = ds.get("tracks", None)
+    if tr is None:
+        # Backward default: legacy images/ directory
+        return ("srgb",)
+    if isinstance(tr, str):
+        tr = [tr]
+    out = tuple(str(x).lower() for x in (tr or []))
+    if not out:
+        return ("srgb",)
+    return out
+
+
 def _load_yaml(path: Path) -> Dict[str, Any]:
     """Load and parse a YAML configuration file."""
     with path.open("r", encoding="utf-8") as f:
@@ -86,6 +106,32 @@ def _get_split_policy(cfg: Dict[str, Any], split: str) -> str:
     return str(pol).lower()
 
 
+def _get_split_overrides(cfg: Dict[str, Any], split: str) -> Dict[str, Any]:
+    """
+    Per-split overrides for multi-domain benchmark splits (v3).
+
+    Format:
+      dataset:
+        split_overrides:
+          test_ood_light:
+            light: {...}
+          test_ood_cam:
+            camera: {...}
+          test_ood_optics:
+            optics: {...}
+          test_ood_isp:
+            camera: { isp: {...} }
+          test_ood_params:
+            params: {...}
+    """
+    ds = cfg.get("dataset", {}) or {}
+    so = ds.get("split_overrides", {}) or {}
+    if not isinstance(so, dict):
+        return {}
+    ov = so.get(split, {}) or {}
+    return ov if isinstance(ov, dict) else {}
+
+
 def _effective_params_cfg(cfg: Dict[str, Any], split: str) -> Dict[str, Any]:
     """
     Get effective parameter configuration for a split.
@@ -94,8 +140,65 @@ def _effective_params_cfg(cfg: Dict[str, Any], split: str) -> Dict[str, Any]:
     """
     base_params = cfg.get("params", {}) or {}
     if _get_split_policy(cfg, split) == "ood":
-        return _merge_cfg(base_params, cfg.get("ood_overrides", {}) or {})
-    return base_params
+        out = _merge_cfg(base_params, cfg.get("ood_overrides", {}) or {})
+    else:
+        out = base_params
+    # v3 per-split params overrides
+    ov = _get_split_overrides(cfg, split)
+    if isinstance(ov.get("params", None), dict):
+        out = _merge_cfg(out, ov.get("params", {}) or {})
+    return out
+
+
+def _effective_camera_cfg(cfg: Dict[str, Any], split: str) -> Dict[str, Any]:
+    """
+    Get effective camera configuration for a split.
+
+    For OOD splits, merges ood_camera_overrides into base camera config.
+    """
+    base_cam = cfg.get("camera", {}) or {}
+    if _get_split_policy(cfg, split) == "ood":
+        out = _merge_cfg(base_cam, cfg.get("ood_camera_overrides", {}) or {})
+    else:
+        out = base_cam
+    ov = _get_split_overrides(cfg, split)
+    if isinstance(ov.get("camera", None), dict):
+        out = _merge_cfg(out, ov.get("camera", {}) or {})
+    return out
+
+
+def _effective_light_cfg(cfg: Dict[str, Any], split: str) -> Dict[str, Any]:
+    """
+    Get effective light configuration for a split.
+
+    For OOD splits, merges ood_light_overrides into base light config.
+    """
+    base_light = cfg.get("light", {}) or {}
+    if _get_split_policy(cfg, split) == "ood":
+        out = _merge_cfg(base_light, cfg.get("ood_light_overrides", {}) or {})
+    else:
+        out = base_light
+    ov = _get_split_overrides(cfg, split)
+    if isinstance(ov.get("light", None), dict):
+        out = _merge_cfg(out, ov.get("light", {}) or {})
+    return out
+
+
+def _effective_optics_cfg(cfg: Dict[str, Any], split: str) -> Dict[str, Any]:
+    """
+    Get effective optics configuration for a split.
+
+    For OOD splits, merges ood_optics_overrides into base optics config.
+    """
+    base_optics = cfg.get("optics", {}) or {}
+    if _get_split_policy(cfg, split) == "ood":
+        out = _merge_cfg(base_optics, cfg.get("ood_optics_overrides", {}) or {})
+    else:
+        out = base_optics
+    ov = _get_split_overrides(cfg, split)
+    if isinstance(ov.get("optics", None), dict):
+        out = _merge_cfg(out, ov.get("optics", {}) or {})
+    return out
 
 
 def _group_splits_by_policy(cfg: Dict[str, Any], splits: Iterable[str]) -> Dict[str, List[str]]:
@@ -175,6 +278,8 @@ def _build_sample_params(
         # Light source
         "light_mode": light_mode,
         "wavelength_m": lam_ref,
+        # Pass effective light config for v3 spectral module (reproducible via resolved config)
+        "light_cfg": light_cfg,
         
         # Physical parameters
         "refractive_index": p["refractive_index"],
@@ -223,6 +328,9 @@ def _build_sample_params(
         params["white_center_wavelength_m"] = float(p.get("white_center_wavelength_m", lam_ref))
         params["white_fwhm_m"] = float(p.get("white_fwhm_m", white_cfg.get("fwhm_m", 2.0e-7)))
         params["white_num_samples"] = int(white_cfg.get("num_wavelength_samples", 21))
+        params["spectral_num_samples"] = int(white_cfg.get("num_wavelength_samples", 21))
+    else:
+        params["spectral_num_samples"] = int(light_cfg.get("spectral_num_samples", 21))
 
     # Camera auto-exposure
     cam = meta.get("_cfg_camera", {})
@@ -230,6 +338,72 @@ def _build_sample_params(
         params["auto_exposure"] = bool(cam.get("auto_exposure", False))
         params["target_mean"] = float(cam.get("target_mean", 0.45))
         params["max_gain"] = float(cam.get("max_gain", 8.0))
+
+        # Camera output mode (gray / rgb)
+        params["camera_mode"] = str(cam.get("mode", "gray")).lower()
+        if params["camera_mode"] in ("rgb", "color", "colour"):
+            rgb_cfg = cam.get("rgb", {}) or {}
+            # Pass full RGB config for v3 QE builder / ISP
+            params["camera_rgb_cfg"] = rgb_cfg
+            prof = rgb_cfg.get("profile", "generic_rgb_v1")
+            if isinstance(prof, list) and len(prof) > 0:
+                prof = str(rng.choice(prof))
+            params["camera_rgb_profile"] = str(prof)
+            params["camera_apply_wb"] = bool(rgb_cfg.get("apply_wb", True))
+
+            # White balance: fixed wb_rgb or sampled from wb_rgb_range (per-channel [min,max])
+            if "wb_rgb_range" in rgb_cfg and isinstance(rgb_cfg["wb_rgb_range"], list) and len(rgb_cfg["wb_rgb_range"]) == 3:
+                wb = []
+                for ch in rgb_cfg["wb_rgb_range"]:
+                    lo, hi = float(ch[0]), float(ch[1])
+                    wb.append(float(rng.uniform(lo, hi)))
+                params["camera_wb_rgb"] = wb
+            else:
+                params["camera_wb_rgb"] = list(rgb_cfg.get("wb_rgb", [1.0, 1.0, 1.0]))
+            params["camera_apply_ccm"] = bool(rgb_cfg.get("apply_ccm", False))
+            params["camera_ccm"] = rgb_cfg.get("ccm", np.eye(3).tolist())
+
+            # v2.0: RAW sensor / ISP configuration (Bayer CFA)
+            sensor = str(rgb_cfg.get("sensor", "none")).lower()
+            if sensor in ("bayer", "cfa"):
+                params["camera_sensor"] = "bayer"
+                params["camera_cfa_pattern"] = str(rgb_cfg.get("cfa_pattern", "RGGB"))
+                params["camera_demosaic"] = str(rgb_cfg.get("demosaic", "bilinear"))
+            else:
+                params["camera_sensor"] = "none"
+                params["camera_cfa_pattern"] = "none"
+                params["camera_demosaic"] = "none"
+
+            # v3.0: ISP configuration block (Vision Track)
+            params["isp_cfg"] = cam.get("isp", {}) or {}
+
+            # v3.0: RAW bit depth (sensor ADC), default 12
+            params["raw_bit_depth"] = int(cam.get("raw_bit_depth", rgb_cfg.get("raw_bit_depth", 12)))
+
+            # v3.0: sensor instance / FPN
+            inst = cam.get("instances", {}) or {}
+            params["fpn_enable"] = bool(inst.get("fpn_enable", False))
+            params["fpn_prnu_sigma"] = float(inst.get("prnu_sigma", 0.01))
+            params["fpn_dsnu_sigma"] = float(inst.get("dsnu_sigma", 0.002))
+            params["fpn_blur_sigma_px"] = float(inst.get("blur_sigma_px", 8.0))
+            params["seed_base"] = int(meta.get("_seed_base", 12345))
+            # camera_instance_id will be assigned per-sample in _render_one_sample based on split policy
+
+            # Optional per-channel noise parameters (meta, not sampled)
+            if "photons_per_pixel_rgb" in rgb_cfg:
+                params["photons_per_pixel_rgb"] = list(rgb_cfg["photons_per_pixel_rgb"])
+            if "read_noise_e_rgb" in rgb_cfg:
+                params["read_noise_e_rgb"] = list(rgb_cfg["read_noise_e_rgb"])
+            if "dark_offset_rgb" in rgb_cfg:
+                params["dark_offset_rgb"] = list(rgb_cfg["dark_offset_rgb"])
+            if "saturation_level_rgb" in rgb_cfg:
+                params["saturation_level_rgb"] = list(rgb_cfg["saturation_level_rgb"])
+
+    # Optics meta-configuration (PSF model, Airy width, etc.)
+    optics = meta.get("_cfg_optics", {}) or {}
+    if isinstance(optics, dict) and optics:
+        params["psf_model"] = str(optics.get("psf_model", params.get("psf_model", "gaussian")))
+        params["airy_first_zero_px"] = float(optics.get("airy_first_zero_px", params.get("airy_first_zero_px", 2.2)))
     
     return params
 
@@ -283,6 +457,8 @@ def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     sample_seed = int(task["seed"])
     layer = str(task["layer"]).upper()
     save_maps = bool(task["save_maps"])
+    policy = str(task.get("policy", "unknown"))
+    tracks = tuple(str(x).lower() for x in (task.get("tracks") or ("srgb",)))
 
     # Initialize simulator
     img_cfg = task["image_spec"]
@@ -301,6 +477,20 @@ def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     meta = dict(task["meta"])
     sim_params = _build_sample_params(flat_sample, meta, image.height, image.width, rng)
 
+    # Assign camera instance id (for FPN / instance-disjoint protocols)
+    cam_cfg = meta.get("_cfg_camera", {}) or {}
+    inst_cfg = (cam_cfg.get("instances", {}) or {}) if isinstance(cam_cfg, dict) else {}
+    if bool(inst_cfg.get("enable", False)):
+        # Determine allowed instance ids for this split (if provided)
+        ids_map = inst_cfg.get("split_instance_ids", {}) or {}
+        allowed = ids_map.get(split, ids_map.get("default", None))
+        if allowed is None:
+            num_inst = int(inst_cfg.get("num_instances", 1))
+            allowed = list(range(max(1, num_inst)))
+        sim_params["camera_instance_id"] = int(rng.choice(np.array(allowed, dtype=np.int64)))
+    else:
+        sim_params["camera_instance_id"] = int(inst_cfg.get("default_instance_id", 0))
+
     # Apply constraints (ensure visible rings)
     _enforce_constraints(
         flat_sample=flat_sample,
@@ -312,12 +502,33 @@ def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
         pixel_size_m=image.pixel_size_m,
     )
 
-    # Render image
-    img_uint, maps = sim.render(sim_params, rng=rng, layer=layer, return_maps=save_maps)
+    # Render image(s)
+    if tracks == ("srgb",) and str(sim_params.get("camera_mode", "gray")).lower() in ("gray", "grayscale"):
+        img_uint, maps = sim.render(sim_params, rng=rng, layer=layer, return_maps=save_maps)
+        rel_img = Path("images") / split / f"{i:06d}.png"
+        save_png_uint(img_uint, out_dir / rel_img)
+        images_out = {"srgb": str(rel_img).replace("\\", "/")}
+    else:
+        outs, maps = sim.render_tracks(sim_params, rng=rng, tracks=tracks, layer=layer, return_maps=save_maps)
+        images_out = {}
+        if "raw" in tracks and "raw" in outs:
+            rel_raw = Path("images_raw") / split / f"{i:06d}.png"
+            save_png_uint(outs["raw"], out_dir / rel_raw)
+            images_out["raw"] = str(rel_raw).replace("\\", "/")
+        if "srgb" in tracks and "srgb" in outs:
+            rel_srgb = Path("images_srgb") / split / f"{i:06d}.png"
+            save_png_uint(outs["srgb"], out_dir / rel_srgb)
+            images_out["srgb"] = str(rel_srgb).replace("\\", "/")
+        # Backward-compatible alias
+        rel_img = Path(images_out.get("srgb", next(iter(images_out.values()), "")))
 
-    # Save image
-    rel_img = Path("images") / split / f"{i:06d}.png"
-    save_png_uint(img_uint, out_dir / rel_img)
+        # Attach simulator provenance meta (spectrum/QE) into sim_params for paper-grade traceability
+        meta_out = outs.get("_meta", {}) if isinstance(outs, dict) else {}
+        if isinstance(meta_out, dict) and meta_out:
+            sim_params["light_spectrum_meta"] = meta_out.get("light_spectrum")
+            sim_params["camera_response_id"] = meta_out.get("camera_response_id")
+            sim_params["camera_response_source"] = meta_out.get("camera_response_source")
+            sim_params["camera_response_sha256"] = meta_out.get("camera_response_sha256")
 
     # Build label
     label = {
@@ -325,7 +536,9 @@ def _render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
         "index": int(i),
         "seed": int(sample_seed),
         "image": str(rel_img).replace("\\", "/"),
+        "images": images_out,
         "layer": layer,
+        "policy": policy,
         "params_flat": flat_sample,
         "params": _unflatten(flat_sample),
         "sim_params": sim_params,
@@ -462,6 +675,7 @@ def generate_split(
     meta["image"] = {"pixel_size_m": float(image.pixel_size_m)}
     meta["_cfg_camera"] = cfg.get("camera", {}) or {}
     meta["_cfg_light"] = cfg.get("light", {}) or {}
+    meta["_cfg_optics"] = cfg.get("optics", {}) or {}
 
     images_dir = ensure_dir(out_dir / "images" / split)
     labels_path = out_dir / "labels" / f"{split}.jsonl"
@@ -541,12 +755,21 @@ def generate_dataset_once_then_split(
     save_maps = bool(cfg["dataset"].get("save_gt_maps", False))
 
     ds = cfg["dataset"]
-    counts = {
-        "train": int(ds["num_train"]),
-        "val": int(ds["num_val"]),
-        "test": int(ds["num_test"])
-    }
-    splits = ["train", "val", "test"]
+
+    # v3: optional named_splits for multi-domain tests (e.g., test_ood_light)
+    named_splits = ds.get("named_splits", None)
+    if isinstance(named_splits, dict) and named_splits:
+        counts = {str(k): int(v) for k, v in named_splits.items()}
+        splits = list(counts.keys())
+    else:
+        counts = {
+            "train": int(ds["num_train"]),
+            "val": int(ds["num_val"]),
+            "test": int(ds["num_test"])
+        }
+        splits = ["train", "val", "test"]
+
+    tracks = _dataset_tracks(cfg)
 
     # Clear old labels to prevent duplicate appends
     for sp in splits:
@@ -554,16 +777,82 @@ def generate_dataset_once_then_split(
         if p.exists():
             p.unlink()
         ensure_dir(out_dir / "images" / sp)
+        if "raw" in tracks:
+            ensure_dir(out_dir / "images_raw" / sp)
+        if "srgb" in tracks:
+            ensure_dir(out_dir / "images_srgb" / sp)
 
-    groups = _group_splits_by_policy(cfg, splits)
+    # If per-split *params* overrides exist, pooling is not valid because sampling ranges differ.
+    # In that case, we generate each split independently (still leakage-safe).
+    has_params_split_overrides = any(isinstance(_get_split_overrides(cfg, sp).get("params", None), dict) for sp in splits)
+
+    groups = _group_splits_by_policy(cfg, splits) if not has_params_split_overrides else {}
     sampling_method = str(cfg["sampling"].get("method", "sobol"))
 
-    # Generate pools per policy, then assign to splits
+    # Split-independent generation path (when params ranges differ by split)
+    if has_params_split_overrides:
+        for sp in splits:
+            n_total = int(counts.get(sp, 0))
+            if n_total <= 0:
+                continue
+
+            params_cfg = _effective_params_cfg(cfg, sp)
+            flat_params, meta = sample_params(
+                n=n_total,
+                method=sampling_method,
+                seed=int(cfg["seed"]) + 7777 + (abs(hash(sp)) % 1000000),
+                param_cfg=params_cfg,
+            )
+            meta = dict(meta)
+            meta["image"] = {"pixel_size_m": float(image_spec["pixel_size_m"])}
+            meta["_cfg_camera"] = _effective_camera_cfg(cfg, sp)
+            meta["_cfg_light"] = _effective_light_cfg(cfg, sp)
+            meta["_cfg_optics"] = _effective_optics_cfg(cfg, sp)
+            meta["_seed_base"] = int(cfg.get("seed", 12345))
+
+            base_rng = np.random.default_rng(int(cfg["seed"]) + 99991 + (abs(hash(sp)) % 1000000))
+            per_sample_seeds = base_rng.integers(0, 2**31 - 1, size=n_total, dtype=np.int64)
+
+            tasks: List[Dict[str, Any]] = []
+            for i_local in range(n_total):
+                flat_sample = {k: float(v[i_local]) for k, v in flat_params.items()}
+                tasks.append(
+                    {
+                        "out_dir": str(out_dir),
+                        "split": sp,
+                        "local_index": int(i_local),
+                        "seed": int(per_sample_seeds[i_local]),
+                        "image_spec": image_spec,
+                        "cfg": cfg,
+                        "params_cfg": params_cfg,
+                        "flat_sample": flat_sample,
+                        "meta": meta,
+                        "layer": layer,
+                        "save_maps": save_maps,
+                        "policy": _get_split_policy(cfg, sp),
+                        "tracks": tracks,
+                    }
+                )
+
+            if workers and int(workers) > 1:
+                with ProcessPoolExecutor(max_workers=int(workers)) as ex:
+                    it = ex.map(_render_one_sample, tasks, chunksize=32)
+                    for label in tqdm(it, total=len(tasks), desc=f"generate_split:{sp}", ncols=100):
+                        append_jsonl(out_dir / "labels" / f"{label['split']}.jsonl", label)
+            else:
+                for task in tqdm(tasks, desc=f"generate_split:{sp}", ncols=100):
+                    label = _render_one_sample(task)
+                    append_jsonl(out_dir / "labels" / f"{label['split']}.jsonl", label)
+        return
+
+    # Generate pools per policy, then assign to splits (default, leakage-safe)
     for pol, pol_splits in groups.items():
         n_total = sum(counts[s] for s in pol_splits)
         if n_total <= 0:
             continue
 
+        # For v3 split_overrides, pools may not share identical configs even if policy matches.
+        # We conservatively sample per-split if overrides differ; otherwise keep pooled sampling.
         params_cfg = _effective_params_cfg(cfg, pol_splits[0])
         flat_params, meta = sample_params(
             n=n_total,
@@ -574,8 +863,12 @@ def generate_dataset_once_then_split(
         
         meta = dict(meta)
         meta["image"] = {"pixel_size_m": float(image_spec["pixel_size_m"])}
-        meta["_cfg_camera"] = cfg.get("camera", {}) or {}
-        meta["_cfg_light"] = cfg.get("light", {}) or {}
+        # Use effective meta configs for this pool (IID vs OOD). Note: if per-split overrides exist,
+        # meta for each task will be re-derived below to avoid cross-split leakage.
+        meta["_cfg_camera"] = _effective_camera_cfg(cfg, pol_splits[0])
+        meta["_cfg_light"] = _effective_light_cfg(cfg, pol_splits[0])
+        meta["_cfg_optics"] = _effective_optics_cfg(cfg, pol_splits[0])
+        meta["_seed_base"] = int(cfg.get("seed", 12345))
 
         # Per-sample seeds (offset by policy to ensure independence)
         base_rng = np.random.default_rng(int(cfg["seed"]) + (99991 if pol == "iid" else 199991))
@@ -599,11 +892,17 @@ def generate_dataset_once_then_split(
                     "seed": int(per_sample_seeds[cursor]),
                     "image_spec": image_spec,
                     "cfg": cfg,
-                    "params_cfg": params_cfg,
+                    "params_cfg": _effective_params_cfg(cfg, s),
                     "flat_sample": flat_sample,
-                    "meta": meta,
+                    "meta": dict(meta, **{
+                        "_cfg_camera": _effective_camera_cfg(cfg, s),
+                        "_cfg_light": _effective_light_cfg(cfg, s),
+                        "_cfg_optics": _effective_optics_cfg(cfg, s),
+                    }),
                     "layer": layer,
                     "save_maps": save_maps,
+                    "policy": _get_split_policy(cfg, s),
+                    "tracks": tracks,
                 }
                 tasks.append(task)
                 cursor += 1
@@ -661,13 +960,18 @@ def main() -> None:
     cfg_resolved["config_source"] = str(cfg_path).replace("\\", "/")
     dump_yaml(out_dir / "dataset_config_resolved.yaml", cfg_resolved)
 
-    # Clear old labels
-    for sp in ("train", "val", "test"):
+    # Clear old labels (support v3 named_splits)
+    ds = cfg["dataset"]
+    named_splits = ds.get("named_splits", None)
+    if isinstance(named_splits, dict) and named_splits:
+        split_names = list(named_splits.keys())
+    else:
+        split_names = ["train", "val", "test"]
+    for sp in split_names:
         p = out_dir / "labels" / f"{sp}.jsonl"
         if p.exists():
             p.unlink()
 
-    ds = cfg["dataset"]
     if args.num_train is not None:
         ds["num_train"] = int(args.num_train)
     if args.num_val is not None:
@@ -680,13 +984,19 @@ def main() -> None:
     generate_dataset_once_then_split(cfg, out_dir, workers=int(args.workers))
 
     # Write manifest
-    manifest = {
-        "output_dir": str(out_dir).replace("\\", "/"),
-        "splits": {
+    tracks = list(_dataset_tracks(cfg))
+    if isinstance(named_splits, dict) and named_splits:
+        splits_manifest = {str(k): int(v) for k, v in named_splits.items()}
+    else:
+        splits_manifest = {
             "train": int(ds["num_train"]),
             "val": int(ds["num_val"]),
             "test": int(ds["num_test"]),
-        },
+        }
+    manifest = {
+        "output_dir": str(out_dir).replace("\\", "/"),
+        "tracks": tracks,
+        "splits": splits_manifest,
     }
     (out_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),

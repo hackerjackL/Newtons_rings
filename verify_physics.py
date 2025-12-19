@@ -183,11 +183,23 @@ def _detect_ring_radii_from_image(
     Returns:
         Array of detected ring radii in pixels
     """
-    # Normalize image
-    if img_uint.dtype == np.uint16:
-        img01 = img_uint.astype(np.float64) / 65535.0
+    # Normalize image (support grayscale/Bayer mosaic or RGB)
+    if img_uint.ndim == 3 and img_uint.shape[2] == 3:
+        if img_uint.dtype == np.uint16:
+            rgb01 = img_uint.astype(np.float64) / 65535.0
+        else:
+            rgb01 = img_uint.astype(np.float64) / 255.0
+        img01 = 0.2126 * rgb01[..., 0] + 0.7152 * rgb01[..., 1] + 0.0722 * rgb01[..., 2]
     else:
-        img01 = img_uint.astype(np.float64) / 255.0
+        if img_uint.dtype == np.uint16:
+            img01 = img_uint.astype(np.float64) / 65535.0
+        else:
+            img01 = img_uint.astype(np.float64) / 255.0
+
+    # RAW mosaic often benefits from a tiny pre-blur to suppress CFA sampling artifacts
+    # (does not change physics, only stabilizes peak detection).
+    if img_uint.ndim == 2 and img_uint.dtype == np.uint16:
+        img01 = gaussian_filter1d(img01, sigma=0.7, mode="nearest")
 
     r_px, prof = _radial_profile(img01, cx=cx, cy=cy)
     r_max = min(int(r_max), int(r_px[-1]))
@@ -207,7 +219,8 @@ def _detect_ring_radii_from_image(
     roi = d[r_min : r_max + 1]
     
     # Adaptive prominence for low-contrast images (e.g., white light)
-    prom = float(prominence) if prominence > 0 else float(max(0.002, 0.50 * np.std(roi)))
+    # Slightly more forgiving adaptive prominence for low-contrast / RAW-like inputs
+    prom = float(prominence) if prominence > 0 else float(max(0.0015, 0.35 * np.std(roi)))
     dist = int(max(1, peak_distance))
     
     # Detect both minima (dark fringes) and maxima (bright fringes)
@@ -235,6 +248,14 @@ def main() -> None:
         "--mode", type=str, default="image",
         choices=["image", "analytic"],
         help="Verification mode: 'image' (non-self-proving) or 'analytic' (self-proving)"
+    )
+    parser.add_argument(
+        "--track", type=str, default="srgb",
+        choices=["srgb", "raw", "image"],
+        help=(
+            "Which observation to verify in image mode. "
+            "'srgb' uses images_srgb, 'raw' uses images_raw, 'image' uses legacy obj['image']."
+        ),
     )
     parser.add_argument(
         "--output_jsonl", type=str, default=None,
@@ -331,7 +352,11 @@ def main() -> None:
             slope_px2, r2 = _fit_r2_m(rings)
         else:
             # Detect rings from rendered image
-            img_rel = Path(obj["image"])
+            if str(args.track).lower() == "image":
+                img_rel = Path(obj["image"])
+            else:
+                imgs = obj.get("images", {}) or {}
+                img_rel = Path(imgs.get(str(args.track).lower(), obj.get("image", "")))
             img_path = (dataset_root / img_rel).resolve()
             
             if not img_path.exists():

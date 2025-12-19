@@ -32,6 +32,20 @@ python generate_dataset.py --config configs/newton_rings_default.yaml
 
 ---
 
+### RGB 相机版（v1.1/v1.2：推荐用于顶刊 benchmark）
+
+本项目同时支持 **灰度强度观测** 与 **RGB 相机观测** 两条 Track：
+
+- **灰度 Track**：直接输出单通道强度图（更“物理纯净”）。
+- **RGB Track**：对光谱做积分并乘以相机 **RGB 谱响应**（真·相机观测，不是把灰度复制成 3 通道），再经过 WB/噪声等链路输出 RGB PNG。
+
+直接用以下配置文件开跑：
+
+- `configs/vis512_rgb_monochrome_v11.yaml`：单色（如 589.3nm）RGB 相机观测
+- `configs/vis512_rgb_narrowband_v11.yaml`：窄带随机 λ 的 RGB 相机观测
+- `configs/vis512_rgb_white_v11.yaml`：白光（高斯谱积分）RGB 相机观测
+- `configs/vis512_rgb_ood_camlight_v12.yaml`：v1.2 强 OOD（val/test 同时做 **OOD-Light** 与 **OOD-Cam**）
+
 ### 物理一致性验证（建议写进论文的“模拟正当性”）
 
 对生成出的标签做解析式一致性检查（不依赖图像测量）：

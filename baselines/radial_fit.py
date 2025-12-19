@@ -188,11 +188,19 @@ class RadialFitBaseline(BaselineMethod):
         """
         Predict curvature radius and center for a single image.
         """
-        # Normalize image
-        if image.dtype == np.uint16:
-            img01 = image.astype(np.float64) / 65535.0
+        # Normalize image (support grayscale, Bayer mosaic, or RGB)
+        if image.ndim == 3 and image.shape[2] == 3:
+            if image.dtype == np.uint16:
+                rgb01 = image.astype(np.float64) / 65535.0
+            else:
+                rgb01 = image.astype(np.float64) / 255.0
+            # Luma (linear) for ring detection
+            img01 = 0.2126 * rgb01[..., 0] + 0.7152 * rgb01[..., 1] + 0.0722 * rgb01[..., 2]
         else:
-            img01 = image.astype(np.float64) / 255.0
+            if image.dtype == np.uint16:
+                img01 = image.astype(np.float64) / 65535.0
+            else:
+                img01 = image.astype(np.float64) / 255.0
         
         h, w = img01.shape
         
