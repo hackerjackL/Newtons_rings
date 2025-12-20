@@ -31,7 +31,14 @@ from newton_rings.camera_profiles import build_camera_response, get_camera_rgb_r
 from newton_rings.isp import ISPConfig, linear_rgb_to_srgb_uint8
 from newton_rings.light_sources import build_spd
 from newton_rings.sensor_fpn import apply_fpn, make_fpn
-from newton_rings.core.spectral import gaussian_spectrum_weights, spectral_grid
+from newton_rings.core.spectral import (
+    gaussian_spectrum_weights,
+    spectral_grid,
+    compute_coherence_length,
+    coherence_decay_factor,
+    broadband_interference_intensity,
+    broadband_interference_rgb,
+)
 
 
 @dataclass(frozen=True)
@@ -127,32 +134,41 @@ class NewtonRingsSimulator:
             wl_ref = float(wavelength_m)
 
         # Ideal interference (L0) in either grayscale or RGB camera mode
+        # Uses physically correct incoherent intensity superposition with coherence decay
         if camera_mode in ("rgb", "color", "colour"):
             profile = str(params.get("camera_rgb_profile", "generic_rgb_v1"))
             Q = get_camera_rgb_response(profile=profile, wavelengths_m=wl)
-
             w_raw = (Q * w_s.reshape(1, -1)).astype(np.float64)
-            g_c = np.sum(w_raw, axis=1)
-            g_max = float(np.max(g_c)) if float(np.max(g_c)) > 0 else 1.0
-
-            z = np.zeros((3, h, w), dtype=np.complex128)
-            for i_lam in range(wl.shape[0]):
-                lam_i = float(wl[i_lam])
-                phi_i = phase_coeff / max(lam_i, 1e-12) + phi0
-                z += w_raw[:, i_lam].reshape(3, 1, 1) * np.exp(1j * phi_i).reshape(1, h, w)
-
-            a = (z / (g_c.reshape(3, 1, 1) + 1e-12)).real
-            I01 = base + contrast * (0.5 + 0.5 * V * a)
-            I01 = safe_clip01(I01)
-            I_ideal = (I01 * (g_c.reshape(3, 1, 1) / g_max)).transpose(1, 2, 0)
+            
+            # Use broadband interference with coherence decay
+            I_ideal, _coh_meta = broadband_interference_rgb(
+                phase_coeff=phase_coeff,
+                wavelengths_m=wl,
+                weights_rgb=w_raw,
+                phi0=phi0,
+                visibility=V,
+                base=base,
+                contrast=contrast,
+                use_coherence_decay=True,
+                decay_model="gaussian",
+                refractive_index=n,
+            )
             I_ideal = safe_clip01(I_ideal)
             phi = phase_coeff / max(wl_ref, 1e-12) + phi0
         else:
-            z = np.zeros((h, w), dtype=np.complex128)
-            for lam_i, wi in zip(wl, w_s):
-                phi_i = phase_coeff / max(float(lam_i), 1e-12) + phi0
-                z += float(wi) * np.exp(1j * phi_i)
-            I_ideal = base + contrast * (0.5 + 0.5 * V * z.real)
+            # Grayscale mode with coherence decay
+            I_ideal, _coh_meta = broadband_interference_intensity(
+                phase_coeff=phase_coeff,
+                wavelengths_m=wl,
+                weights=w_s,
+                phi0=phi0,
+                visibility=V,
+                base=base,
+                contrast=contrast,
+                use_coherence_decay=True,
+                decay_model="gaussian",
+                refractive_index=n,
+            )
             I_ideal = safe_clip01(I_ideal)
             phi = phase_coeff / max(wl_ref, 1e-12) + phi0
 
@@ -324,21 +340,35 @@ class NewtonRingsSimulator:
         cam_resp = build_camera_response(rgb_cfg=rgb_cfg, wavelengths_m=wl)
         Q = cam_resp.response_rgb
 
-        w_raw = (Q * w_s.reshape(1, -1)).astype(np.float64)
-        g_c = np.sum(w_raw, axis=1)
-        g_max = float(np.max(g_c)) if float(np.max(g_c)) > 0 else 1.0
-
-        z = np.zeros((3, h, w), dtype=np.complex128)
-        for i_lam in range(wl.shape[0]):
-            lam_i = float(wl[i_lam])
-            phi_i = phase_coeff / max(lam_i, 1e-12) + phi0
-            z += w_raw[:, i_lam].reshape(3, 1, 1) * np.exp(1j * phi_i).reshape(1, h, w)
-
-        a = (z / (g_c.reshape(3, 1, 1) + 1e-12)).real
-        I01 = base + contrast * (0.5 + 0.5 * V * a)
-        I01 = safe_clip01(I01)
-        I_linear = (I01 * (g_c.reshape(3, 1, 1) / g_max)).transpose(1, 2, 0)
+        w_raw = (Q * w_s.reshape(1, -1)).astype(np.float64)  # (3, N)
+        
+        # Determine decay model from spectrum shape
+        decay_model = "gaussian"
+        if isinstance(spec_meta, dict):
+            shape = str(spec_meta.get("shape", "gaussian")).lower()
+            if shape in ("lorentzian", "lorentz", "cauchy"):
+                decay_model = "lorentzian"
+        
+        # Use physically correct broadband interference with coherence decay
+        # This replaces the erroneous coherent amplitude superposition
+        I_linear, coh_meta = broadband_interference_rgb(
+            phase_coeff=phase_coeff,
+            wavelengths_m=wl,
+            weights_rgb=w_raw,
+            phi0=phi0,
+            visibility=V,
+            base=base,
+            contrast=contrast,
+            use_coherence_decay=True,
+            decay_model=decay_model,
+            refractive_index=n,
+        )
         I_linear = safe_clip01(I_linear)
+        
+        # Store coherence diagnostics in spectrum metadata
+        if isinstance(spec_meta, dict):
+            spec_meta["coherence_length_m"] = coh_meta.get("coherence_length_m", float("inf"))
+            spec_meta["visibility_effective"] = coh_meta.get("visibility_effective_center", V)
 
         # --- L1 imaging chain ---
         if layer.upper() in ("L1", "L2"):

@@ -283,10 +283,15 @@ def _build_family_spectrum(
         num_peaks = 1
 
     if fam_id in ("halogen", "halogen_warm"):
-        # Broad, warm: prefer broad FWHM
-        fwhm_nm = float(max(fwhm_nm, 120.0))
+        # Halogen: warm broadband source
+        # Note: We no longer force minimum FWHM to allow coherence-aware simulation.
+        # The coherence decay model in spectral.py handles visibility reduction
+        # for wide bandwidths naturally via Wiener-Khinchin theorem.
+        # Users can configure narrower halogen-like sources if needed for testing.
         shape = "gaussian"
         num_peaks = 1
+        # Apply mild warm skew but preserve user-specified bandwidth
+        # fwhm_nm is preserved from config to allow controlled OOD testing
 
     if fam_id in ("led_white", "white_led", "led_phosphor"):
         # Common white LED: multi-peak encouraged
