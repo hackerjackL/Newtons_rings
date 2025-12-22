@@ -22,9 +22,7 @@ datasets/
 *.npz
 
 # Large files
-*.png
-*.jpg
-*.jpeg
+
 *.zip
 *.tar
 *.tar.gz
