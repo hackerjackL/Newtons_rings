@@ -150,8 +150,6 @@ def generate_dataset_once_then_split(
             ensure_dir(out_dir / "images_raw" / domain_name / split_type)
         if "srgb" in tracks:
             ensure_dir(out_dir / "images_srgb" / domain_name / split_type)
-        if "fft_phy" in tracks:
-            ensure_dir(out_dir / "images_fft_phy" / domain_name / split_type)
 
     # Generate samples for each domain
     sampling_method = str(cfg["sampling"].get("method", "sobol"))

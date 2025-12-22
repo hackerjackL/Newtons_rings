@@ -254,7 +254,8 @@ def main() -> None:
         choices=["srgb", "raw", "image"],
         help=(
             "Which observation to verify in image mode. "
-            "'srgb' uses images_srgb, 'raw' uses images_raw, 'image' uses legacy obj['image']."
+            "'srgb' uses images_srgb, 'raw' uses images_raw, "
+            "'image' uses legacy obj['image']."
         ),
     )
     parser.add_argument(
@@ -311,7 +312,15 @@ def main() -> None:
     args = parser.parse_args()
 
     labels_path = Path(args.labels)
-    split = labels_path.stem  # labels/train.jsonl -> "train"
+    # v4.0-aware: Parse domain and split from filename (e.g., "iid_train.jsonl" -> domain="iid", split="train")
+    # v3 format: "train.jsonl" -> domain=None, split="train"
+    filename_stem = labels_path.stem
+    parts = filename_stem.split("_", 1)
+    if len(parts) == 2:
+        domain, split = parts
+    else:
+        domain, split = None, filename_stem
+    
     items = []
     for i, obj in enumerate(_iter_jsonl(labels_path)):
         items.append(obj)
@@ -329,14 +338,22 @@ def main() -> None:
 
     save_jsonl = not bool(args.no_save_jsonl)
     output_jsonl: Optional[Path]
+    result_jsonl: Optional[Path] = None
     if args.output_jsonl:
         output_jsonl = Path(args.output_jsonl)
     else:
-        # v3-aware default: keep verification artifacts out of the image folders.
-        # This avoids mixing legacy images/ with v3 images_{raw,srgb,fft}/ layouts.
-        # We keep backward compatibility in tools/physics_report.py by searching both locations.
+        # v4.0-aware: Use domain_split format for output directory
         tr = str(args.track).lower()
-        output_jsonl = dataset_root / "verify_physics" / split / f"physics_verify_{args.mode}_{tr}.jsonl"
+        if domain:
+            # v4.0 domain-based structure: verify_physics/{domain}_{split}/
+            output_jsonl = dataset_root / "verify_physics" / f"{domain}_{split}" / f"physics_verify_{args.mode}_{tr}.jsonl"
+            result_dir = Path("result") / "physics_verify" / dataset_root.name / f"{domain}_{split}"
+        else:
+            # v3 structure: verify_physics/{split}/
+            output_jsonl = dataset_root / "verify_physics" / split / f"physics_verify_{args.mode}_{tr}.jsonl"
+            result_dir = Path("result") / "physics_verify" / dataset_root.name / split
+        
+        result_jsonl = result_dir / f"physics_verify_{args.mode}_{tr}.jsonl"
 
     for obj in items:
         sp = obj["sim_params"]
@@ -501,10 +518,20 @@ def main() -> None:
             for rec in per_item_records:
                 _append_jsonl(output_jsonl, rec)
             _append_jsonl(output_jsonl, summary)
+            # Also save to result folder
+            if result_jsonl:
+                for rec in per_item_records:
+                    _append_jsonl(result_jsonl, rec)
+                _append_jsonl(result_jsonl, summary)
         else:
             _overwrite_jsonl(output_jsonl, per_item_records + [summary])
+            # Also save to result folder
+            if result_jsonl:
+                _overwrite_jsonl(result_jsonl, per_item_records + [summary])
 
         print(f"[Saved] {len(per_item_records)} items + summary -> {str(output_jsonl).replace('\\', '/')}")
+        if result_jsonl:
+            print(f"[Saved] Copy -> {str(result_jsonl).replace('\\', '/')}")
 
 
 if __name__ == "__main__":

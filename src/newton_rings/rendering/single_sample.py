@@ -17,12 +17,7 @@ import numpy as np
 from newton_rings.config_utils import unflatten
 from newton_rings.core.simulator_base import ImageSpec, NewtonRingsSimulator
 from newton_rings.io_utils import ensure_dir, save_png_uint
-from newton_rings.label_builder import (
-    domains_from_sim_params,
-    fft_log_spectrum_uint8,
-    fft_log_spectrum_from_raw_uint8,
-    obs_meta_from_sim_params,
-)
+from newton_rings.label_builder import domains_from_sim_params, obs_meta_from_sim_params
 from newton_rings.rendering.constraints import enforce_constraints
 from newton_rings.rendering.params_builder import build_sample_params
 from newton_rings.rendering.sequence import render_sequence
@@ -143,21 +138,6 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
             sim_params["camera_response_source"] = meta_out.get("camera_response_source")
             sim_params["camera_response_sha256"] = meta_out.get("camera_response_sha256")
 
-    # Track-FFT: Only fft_phy (physics-clean from RAW)
-    has_fft_phy = "fft_phy" in tracks
-    
-    # Get RAW source for FFT computation
-    raw_src = None
-    if "outs" in dir() and isinstance(outs, dict):
-        raw_src = outs.get("raw")
-    
-    # FFT from RAW (physics-clean, no demosaic artifacts)
-    if has_fft_phy and raw_src is not None:
-        fft_phy_img = fft_log_spectrum_from_raw_uint8(np.asarray(raw_src))
-        rel_fft_phy = Path("images_fft_phy") / save_split_path / f"{i:06d}.png"
-        save_png_uint(fft_phy_img, out_dir / rel_fft_phy)
-        images_out["fft_phy"] = str(rel_fft_phy).replace("\\", "/")
-
     # Build label
     label = {
         "split": split,
@@ -177,15 +157,6 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     label["domains"] = domains_from_sim_params(sim_params, image_rel=label["image"])
     label["obs_meta"] = obs_meta_from_sim_params(sim_params, sim_meta_out=sim_meta_out)
     
-    # FFT track metadata
-    if "fft_phy" in images_out:
-        label["obs_meta"]["fft_phy"] = {
-            "source_track": "raw",
-            "representation": "log_spectrum_uint8",
-            "normalization": "per_image_percentile_clip(1,99.5)",
-            "note": "Physics-clean spectrum from RAW (no demosaic artifacts)",
-        }
-
     # T4: fringe detection GT
     cons = (task.get("cfg", {}) or {}).get("constraints", {}) or {}
     r_px_min = float(cons.get("r_px_min", 0.0))

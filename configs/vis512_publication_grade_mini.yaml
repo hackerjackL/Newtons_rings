@@ -17,11 +17,10 @@ image:
   gamma: 1.0
 
 dataset:
-  # Three-track output (publication-grade design):
+  # Two-track output:
   #   - raw: Original Bayer mosaic (16-bit)
   #   - srgb: ISP-processed RGB (8-bit)
-  #   - fft_phy: FFT spectrum based on RAW (physics-clean, no demosaic artifacts, for physics analysis)
-  tracks: [raw, srgb, fft_phy]
+  tracks: [raw, srgb]
 
   # ============================================================================
   # Domain Structure: Simplified to 6 core domains (Option A)
@@ -123,7 +122,7 @@ dataset:
           shape: gaussian
           center_nm: {min_nm: 520.0, max_nm: 600.0}
           # Narrow bandwidth range: extremely narrow (2-4nm) and moderate wide bandwidth (12-20nm)
-          # Avoid too wide bandwidth causing complete fringe disappearance, facilitate FFT analysis
+          # Avoid too wide bandwidth causing complete fringe disappearance
           fwhm_nm: {min_nm: 2.0, max_nm: 20.0}
           fwhm_dist: loguniform
           num_peaks: {min: 1, max: 1}
@@ -177,7 +176,7 @@ dataset:
     # Domain 5: Difficulty - Difficulty OOD (merged visibility+snr)
     # Physical meaning: Medium visibility (0.55-0.75) + medium SNR (800-1800 photons/pixel, 3-10e⁻ read noise)
     # Theoretical contribution: Test algorithm robustness under challenging conditions
-    # Simplification: Moderately relax difficulty parameters to ensure fringes remain human-discernible and FFT-analyzable
+    # Simplification: Moderately relax difficulty parameters to ensure fringes remain human-discernible
     # ================================================================
     difficulty:
       params:
@@ -353,13 +352,13 @@ constraints:
   enforce_rings_in_fov: true
   r_px_min: 20  # Increase minimum inner ring radius to ensure minimum spacing >= 5px
   r_px_max: 230
-  m_max: 20  # Reduce maximum order to decrease fringe density, facilitate FFT analysis
+  m_max: 20  # Reduce maximum order to decrease fringe density
   min_rings: 6  # Lower minimum ring count requirement
   max_tries: 150  # Increase retry count to reduce failure rate
   strategy: resample_R
   enforce_fringe_count: true
   fringe_count_min: 6  # Lower minimum fringe count requirement
-  fringe_count_max: 15  # Lower maximum fringe count to avoid excessive density, ensure clear fringes, facilitate FFT analysis
+  fringe_count_max: 15  # Lower maximum fringe count to avoid excessive density, ensure clear fringes
 
 ood_overrides:
   blur_sigma_px:

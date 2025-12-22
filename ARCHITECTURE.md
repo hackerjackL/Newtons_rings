@@ -1,12 +1,11 @@
-# Newton's Rings Project Architecture v2.0
+# Newton's Rings Project Architecture
 
 ## Overview
 
 This document describes the modular architecture of the Newton's Rings simulation project, designed to meet top-tier development team standards with clear separation of concerns and 100% backward compatibility.
 
-**Architecture Version**: v2.0  
-**Last Updated**: 2025-12-19  
-**Status**: ✅ Production Ready
+**Status**: ✅ Production Ready  
+**Last Updated**: 2025-12-19
 
 ---
 
@@ -52,8 +51,7 @@ newton_rings/
 │
 ├─ 📊 label_builder.py          [Label Building]
 │  ├─ domains_from_sim_params()
-│  ├─ obs_meta_from_sim_params()
-│  └─ fft_log_spectrum_uint8()
+│  └─ obs_meta_from_sim_params()
 │
 ├─ 🔬 ring_radii.py             [Ring Radius Calculation]
 │  ├─ compute_ring_radii_px()

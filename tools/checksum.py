@@ -65,7 +65,7 @@ def _collect_files(
     Default patterns (v3-aware):
     - labels/*.jsonl
     - images/**/*.png (legacy)
-    - images_raw/**/*.png, images_srgb/**/*.png, images_fft/**/*.png
+    - images_raw/**/*.png, images_srgb/**/*.png
     - sequences_raw/**/*.png, sequences_srgb/**/*.png
     - views/**/*.jsonl, views/**/*.json (protocol views)
     - *.yaml, *.json (root config/manifest files)
@@ -144,7 +144,6 @@ def generate_checksums(
                 "images/**/*.png",
                 "images_raw/**/*.png",
                 "images_srgb/**/*.png",
-                "images_fft/**/*.png",
                 "sequences_raw/**/*.png",
                 "sequences_srgb/**/*.png",
             ]

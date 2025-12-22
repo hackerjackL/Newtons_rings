@@ -9,10 +9,10 @@ A reproducible, configurable, and labeled data generator for Newton's Rings expe
 - **Reproducible**: Configuration + global seed + per-sample seed recorded in JSONL
 - **Configurable**: All parameters in YAML with clear physical/imaging meaning and ranges
 - **Three-layer complexity**: L0 (ideal interference) → L1 (imaging PSF/illumination) → L2 (Poisson-Gaussian noise/quantization/saturation/occlusion), enabling ablation studies
-- **Multi-track output** (v3.0+): Paired RAW, sRGB, and FFT tracks with the same physical ground truth
+- **Multi-track output**: Paired RAW and sRGB tracks with the same physical ground truth
 - **Physics-consistent**: Automatic verification scripts for \(r_m^2\)–\(m\) linearity and \(R\) regression
 - **Extensible**: Modular architecture supporting custom light sources, camera models, and constraints
-- **Domain-based splits** (v4.0+): Publication-grade benchmark with independent train/val/test splits per domain
+- **Domain-based splits**: Publication-grade benchmark with independent train/val/test splits per domain
 
 ---
 
@@ -51,9 +51,9 @@ Output will be in `out/newton_rings_sim/`:
 - `dataset_config_resolved.yaml` (final resolved configuration for reproducibility)
 - (Optional) `maps/{split}/*_t.npy`, `*_phi.npy`, `*_ideal.npy`
 
-### v4.0 Publication-Grade Benchmark (Recommended)
+### Publication-Grade Benchmark（当前版本，推荐）
 
-For publication-grade benchmarks with domain-based splits and multi-track output:
+使用现有配置生成出版级数据集（域划分 + 多轨 RAW/sRGB）：
 
 ```bash
 # Mini version for quick validation
@@ -63,7 +63,7 @@ python generate_dataset.py --config configs/vis512_v4_publication_grade_mini.yam
 python generate_dataset.py --config configs/vis512_v4_publication_grade.yaml
 ```
 
-**Output Structure (v4.0)**:
+**Output Structure（当前版本）**:
 ```
 out/vis512_v4_publication/
 ├── images_raw/
@@ -71,8 +71,6 @@ out/vis512_v4_publication/
 │   ├── wavelength_shift/{train,val,test}/*.png
 │   └── ... (other domains)
 ├── images_srgb/
-│   └── ... (same structure)
-├── images_fft_phy/
 │   └── ... (same structure)
 └── labels/
     └── {domain}/{split}.jsonl
@@ -85,20 +83,6 @@ out/vis512_v4_publication/
 - `spectral_shape`: Spectral shape OOD (multipeak)
 - `difficulty`: Difficulty OOD (low visibility/SNR)
 - `system_variation`: System OOD (camera/optics/ISP/sensor)
-
-### v3.0 Benchmark Dataset
-
-For taxonomy-based OOD splits with paired RAW/sRGB tracks:
-
-```bash
-# Taxonomy-tree splits (pure OOD splits)
-python generate_dataset.py --config configs/vis512_v3_taxonomy_tree_benchmark.yaml
-
-# Or run the full release pipeline
-python tools/release_benchmark.py --config configs/vis512_v3_taxonomy_tree_benchmark.yaml --workers 4
-```
-
----
 
 ## Project Structure
 
@@ -210,7 +194,7 @@ rng = np.random.default_rng(42)
 img_array, maps = sim.render(params, rng, layer='L2')
 ```
 
-### Multi-Track Rendering (v3/v4 Protocol)
+### Multi-Track Rendering（当前协议）
 
 ```python
 from newton_rings.core import NewtonRingsSimulator, ImageSpec
@@ -219,17 +203,16 @@ import numpy as np
 img = ImageSpec(512, 512, 5e-6)
 sim = NewtonRingsSimulator(img)
 
-# RAW + sRGB + FFT multi-track
+# RAW + sRGB multi-track
 outputs, maps = sim.render_tracks(
     params,
     rng=np.random.default_rng(42),
-    tracks=('raw', 'srgb', 'fft_phy'),
+    tracks=('raw', 'srgb'),
     layer='L2'
 )
 
 raw_16bit = outputs['raw']      # uint16, 12-bit ADC
 srgb_8bit = outputs['srgb']     # uint8, ISP processed
-fft_phy = outputs['fft_phy']   # uint8, physics-clean FFT spectrum
 metadata = outputs['_meta']     # Camera/light source metadata
 ```
 

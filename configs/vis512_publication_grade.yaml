@@ -1,5 +1,5 @@
 # ============================================================================
-# Newton's Rings Benchmark v4.0 - Publication Grade
+# Newton's Rings Benchmark - Publication Grade (Current)
 # ============================================================================
 # Design principles:
 #   1. Physical validity: Each sample corresponds to a real experimental configuration
@@ -24,11 +24,10 @@ image:
   gamma: 1.0
 
 dataset:
-  # Three-track output (publication-grade design):
-  #   - raw: Original Bayer mosaic (16-bit)
-  #   - srgb: ISP-processed RGB (8-bit)
-  #   - fft_phy: FFT spectrum based on RAW (physics-clean, no demosaic artifacts, for physics analysis)
-  tracks: [raw, srgb, fft_phy]
+  # Two-track output:
+  #   - raw: Original Bayer mosaic (16-bit) - for spatial domain analysis
+  #   - srgb: ISP-processed RGB (8-bit) - for spatial domain analysis
+  tracks: [raw, srgb]
 
   # ============================================================================
   # Domain Structure: Simplified to 6 core domains (Option A)

@@ -43,7 +43,6 @@ from newton_rings.config_utils import (
 from newton_rings.label_builder import (
     domains_from_sim_params,
     obs_meta_from_sim_params,
-    fft_log_spectrum_uint8,
 )
 from newton_rings.ring_radii import (
     compute_ring_radii_px,
@@ -104,7 +103,6 @@ __all__ = [
     # Label building
     "domains_from_sim_params",
     "obs_meta_from_sim_params",
-    "fft_log_spectrum_uint8",
     # Ring radii
     "compute_ring_radii_px",
     "compute_ring_radii_px_axes",

@@ -26,7 +26,7 @@ Usage:
 
   # Pack specific subdirectories separately (e.g., for Hugging Face upload)
   python tools/zip_datasets.py --data_dir out/vis512_v4_publication_mini \
-    --pack_subdirs images_raw images_srgb images_fft_phy
+    --pack_subdirs images_raw images_srgb
 
   # Change shard size and disable compression
   python tools/zip_datasets.py --max_shard_mb 400 --compression none
@@ -274,7 +274,7 @@ def main():
     parser.add_argument(
         "--pack_subdirs", type=str, nargs="+", default=None,
         help=(
-            "Pack specific subdirectories separately (e.g., --pack_subdirs images_raw images_srgb images_fft_phy). "
+            "Pack specific subdirectories separately (e.g., --pack_subdirs images_raw images_srgb). "
             "Each subdirectory will be packed into its own folder in _packed/. "
             "If not specified, packs the entire data_dir."
         )
