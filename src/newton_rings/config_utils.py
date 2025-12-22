@@ -46,14 +46,27 @@ def get_split_policy(cfg: Dict[str, Any], split: str) -> str:
     """
     Get the data distribution policy for a split.
     
-    Supports two formats:
-    - dataset.split_policy: "iid" | "ood" (applies to all splits)
-    - dataset.split_policy: {train: iid, val: ood, test: ood} (per-split)
+    Supports multiple formats:
+    - v4.0 domain structure: "domain/split_type" -> get from domains[domain].policy
+    - v3 named_splits: dataset.split_policy dict
+    - Legacy: dataset.split_policy: "iid" | "ood"
     
     Returns:
         "iid" or "ood"
     """
-    pol = cfg.get("dataset", {}).get("split_policy", "iid")
+    ds = cfg.get("dataset", {}) or {}
+    
+    # v4.0: domain-based structure
+    if "/" in split:
+        domain_name = split.split("/", 1)[0]
+        domains = ds.get("domains", {})
+        if isinstance(domains, dict) and domain_name in domains:
+            domain_cfg = domains[domain_name]
+            if isinstance(domain_cfg, dict) and "policy" in domain_cfg:
+                return str(domain_cfg["policy"]).lower()
+    
+    # Legacy: split_policy dict or string
+    pol = ds.get("split_policy", "iid")
     if isinstance(pol, dict):
         return str(pol.get(split, pol.get("default", "iid"))).lower()
     return str(pol).lower()
@@ -61,23 +74,32 @@ def get_split_policy(cfg: Dict[str, Any], split: str) -> str:
 
 def get_split_overrides(cfg: Dict[str, Any], split: str) -> Dict[str, Any]:
     """
-    Per-split overrides for multi-domain benchmark splits (v3).
-
+    Get domain-specific overrides for a split (v4.0+).
+    
+    Supports:
+    - v4.0: domain_overrides[domain_name] for "domain/split_type" format
+    - v3: split_overrides[split_name] for legacy format
+    
     Format:
       dataset:
-        split_overrides:
+        domain_overrides:  # v4.0
+          wavelength_blue:
+            light: {...}
+        split_overrides:  # v3 legacy
           test_ood_light:
             light: {...}
-          test_ood_cam:
-            camera: {...}
-          test_ood_optics:
-            optics: {...}
-          test_ood_isp:
-            camera: { isp: {...} }
-          test_ood_params:
-            params: {...}
     """
     ds = cfg.get("dataset", {}) or {}
+    
+    # v4.0: Extract domain name from "domain/split_type"
+    if "/" in split:
+        domain_name = split.split("/", 1)[0]
+        domain_overrides = ds.get("domain_overrides", {}) or {}
+        if isinstance(domain_overrides, dict) and domain_name in domain_overrides:
+            ov = domain_overrides[domain_name]
+            return ov if isinstance(ov, dict) else {}
+    
+    # v3 legacy: split_overrides
     so = ds.get("split_overrides", {}) or {}
     if not isinstance(so, dict):
         return {}

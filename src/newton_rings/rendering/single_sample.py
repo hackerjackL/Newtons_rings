@@ -20,6 +20,7 @@ from newton_rings.io_utils import ensure_dir, save_png_uint
 from newton_rings.label_builder import (
     domains_from_sim_params,
     fft_log_spectrum_uint8,
+    fft_log_spectrum_from_raw_uint8,
     obs_meta_from_sim_params,
 )
 from newton_rings.rendering.constraints import enforce_constraints
@@ -44,8 +45,16 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
         Label dict for the rendered sample
     """
     out_dir = Path(task["out_dir"])
-    split = str(task["split"])
+    split = str(task["split"])  # Format: "domain/train" or legacy "train"
     i = int(task["local_index"])
+    
+    # Handle new domain structure: "domain/split_type" -> save to "domain/split_type/"
+    if "/" in split:
+        domain_name, split_type = split.split("/", 1)
+        save_split_path = f"{domain_name}/{split_type}"
+    else:
+        # Legacy format
+        save_split_path = split
     sample_seed = int(task["seed"])
     layer = str(task["layer"]).upper()
     save_maps = bool(task["save_maps"])
@@ -74,7 +83,18 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     inst_cfg = (cam_cfg.get("instances", {}) or {}) if isinstance(cam_cfg, dict) else {}
     if bool(inst_cfg.get("enable", False)):
         ids_map = inst_cfg.get("split_instance_ids", {}) or {}
-        allowed = ids_map.get(split, ids_map.get("default", None))
+        
+        # v4.0: Support domain structure "domain/split_type"
+        # Try domain name first, then legacy split name, then default
+        if "/" in split:
+            domain_name = split.split("/", 1)[0]
+            allowed = ids_map.get(domain_name, None)
+        else:
+            allowed = None
+        
+        if allowed is None:
+            allowed = ids_map.get(split, ids_map.get("default", None))
+        
         if allowed is None:
             num_inst = int(inst_cfg.get("num_instances", 1))
             allowed = list(range(max(1, num_inst)))
@@ -96,19 +116,21 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     # Render image(s)
     sim_meta_out: Dict[str, Any] = {}
     if tracks == ("srgb",) and str(sim_params.get("camera_mode", "gray")).lower() in ("gray", "grayscale"):
+        # Grayscale mode: render single-channel image, save to images_srgb/
         img_uint, maps = sim.render(sim_params, rng=rng, layer=layer, return_maps=save_maps)
-        rel_img = Path("images") / split / f"{i:06d}.png"
+        rel_img = Path("images_srgb") / save_split_path / f"{i:06d}.png"
+        ensure_dir(out_dir / "images_srgb" / save_split_path)
         save_png_uint(img_uint, out_dir / rel_img)
         images_out = {"srgb": str(rel_img).replace("\\", "/")}
     else:
         outs, maps = sim.render_tracks(sim_params, rng=rng, tracks=tracks, layer=layer, return_maps=save_maps)
         images_out = {}
         if "raw" in tracks and "raw" in outs:
-            rel_raw = Path("images_raw") / split / f"{i:06d}.png"
+            rel_raw = Path("images_raw") / save_split_path / f"{i:06d}.png"
             save_png_uint(outs["raw"], out_dir / rel_raw)
             images_out["raw"] = str(rel_raw).replace("\\", "/")
         if "srgb" in tracks and "srgb" in outs:
-            rel_srgb = Path("images_srgb") / split / f"{i:06d}.png"
+            rel_srgb = Path("images_srgb") / save_split_path / f"{i:06d}.png"
             save_png_uint(outs["srgb"], out_dir / rel_srgb)
             images_out["srgb"] = str(rel_srgb).replace("\\", "/")
         rel_img = Path(images_out.get("srgb", next(iter(images_out.values()), "")))
@@ -121,28 +143,20 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
             sim_params["camera_response_source"] = meta_out.get("camera_response_source")
             sim_params["camera_response_sha256"] = meta_out.get("camera_response_sha256")
 
-    # Track-FFT (optional)
-    if "fft" in tracks:
-        src = None
-        src_name = "unknown"
-        if "srgb" in images_out:
-            if "outs" in dir() and isinstance(outs, dict) and "srgb" in outs:
-                src = outs["srgb"]
-            else:
-                src = img_uint if "img_uint" in dir() else None
-            src_name = "srgb"
-        elif "raw" in images_out and "outs" in dir() and isinstance(outs, dict) and "raw" in outs:
-            src = outs["raw"]
-            src_name = "raw"
-        else:
-            src = img_uint if "img_uint" in dir() else None
-            src_name = "image"
-
-        if src is not None:
-            fft_img = fft_log_spectrum_uint8(np.asarray(src))
-            rel_fft = Path("images_fft") / split / f"{i:06d}.png"
-            save_png_uint(fft_img, out_dir / rel_fft)
-            images_out["fft"] = str(rel_fft).replace("\\", "/")
+    # Track-FFT: Only fft_phy (physics-clean from RAW)
+    has_fft_phy = "fft_phy" in tracks
+    
+    # Get RAW source for FFT computation
+    raw_src = None
+    if "outs" in dir() and isinstance(outs, dict):
+        raw_src = outs.get("raw")
+    
+    # FFT from RAW (physics-clean, no demosaic artifacts)
+    if has_fft_phy and raw_src is not None:
+        fft_phy_img = fft_log_spectrum_from_raw_uint8(np.asarray(raw_src))
+        rel_fft_phy = Path("images_fft_phy") / save_split_path / f"{i:06d}.png"
+        save_png_uint(fft_phy_img, out_dir / rel_fft_phy)
+        images_out["fft_phy"] = str(rel_fft_phy).replace("\\", "/")
 
     # Build label
     label = {
@@ -162,11 +176,14 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
     # v3: diagnosable domains + observation semantics
     label["domains"] = domains_from_sim_params(sim_params, image_rel=label["image"])
     label["obs_meta"] = obs_meta_from_sim_params(sim_params, sim_meta_out=sim_meta_out)
-    if "fft" in images_out:
-        label["obs_meta"]["fft"] = {
-            "source_track": str(src_name),
+    
+    # FFT track metadata
+    if "fft_phy" in images_out:
+        label["obs_meta"]["fft_phy"] = {
+            "source_track": "raw",
             "representation": "log_spectrum_uint8",
-            "normalization": "per_image_minmax",
+            "normalization": "per_image_percentile_clip(1,99.5)",
+            "note": "Physics-clean spectrum from RAW (no demosaic artifacts)",
         }
 
     # T4: fringe detection GT
@@ -220,7 +237,7 @@ def render_one_sample(task: Dict[str, Any]) -> Dict[str, Any]:
 
     # Save optional GT maps
     if save_maps:
-        maps_dir = out_dir / "maps" / split
+        maps_dir = out_dir / "maps" / save_split_path
         ensure_dir(maps_dir)
         np.save(out_dir / maps_dir / f"{i:06d}_t.npy", maps["t_m"])
         np.save(out_dir / maps_dir / f"{i:06d}_phi.npy", maps["phi_rad"])

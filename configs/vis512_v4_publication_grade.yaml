@@ -1,0 +1,370 @@
+# ============================================================================
+# Newton's Rings Benchmark v4.0 - Publication Grade
+# ============================================================================
+# Design principles:
+#   1. Physical validity: Each sample corresponds to a real experimental configuration
+#   2. Task solvability: All samples have V_eff >= 0.10 (fringes are physically measurable)
+#   3. Meaningful OOD: Test algorithm generalization, not task feasibility
+#   4. Difficulty stratification: Create reasonable difficulty through visibility/SNR/blur
+#
+# Physical constraints: Lc > 2 × OPD_max → FWHM < λ/(2×m_max)
+#   - IID: FWHM 8-15nm, m_max~20 → Lc~20μm, sufficient
+#   - OOD-wider: FWHM 20-35nm, limit fringe_count_max=15
+# ============================================================================
+
+version: 4
+output_dir: out/vis512_v4_publication
+seed: 42
+
+image:
+  height: 512
+  width: 512
+  pixel_size_m: 3.45e-6
+  bit_depth: 8
+  gamma: 1.0
+
+dataset:
+  # Three-track output (publication-grade design):
+  #   - raw: Original Bayer mosaic (16-bit)
+  #   - srgb: ISP-processed RGB (8-bit)
+  #   - fft_phy: FFT spectrum based on RAW (physics-clean, no demosaic artifacts, for physics analysis)
+  tracks: [raw, srgb, fft_phy]
+
+  # ============================================================================
+  # Domain Structure: Simplified to 6 core domains (Option A)
+  # ============================================================================
+  # Design principles:
+  #   1. Each domain covers an independent generalization dimension
+  #   2. Avoid redundancy, highlight core physical mechanisms
+  #   3. Meet the simplicity requirements of top-tier publications
+  # ============================================================================
+  domains:
+    # Domain 1: IID - In-distribution baseline domain
+    # Total: 10,000 samples (8:1:1 split)
+    iid:
+      train: 8000
+      val: 1000
+      test: 1000
+      policy: iid
+
+    # Domain 2: Wavelength Shift - Wavelength OOD (merged blue+red)
+    # Total: 10,000 samples (8:1:1 split)
+    wavelength_shift:
+      train: 8000
+      val: 1000
+      test: 1000
+      policy: ood
+
+    # Domain 3: Bandwidth Extreme - Bandwidth OOD (merged laser+wider)
+    # Total: 10,000 samples (8:1:1 split)
+    bandwidth_extreme:
+      train: 8000
+      val: 1000
+      test: 1000
+      policy: ood
+
+    # Domain 4: Spectral Shape - Spectral shape OOD (multipeak only)
+    # Total: 10,000 samples (8:1:1 split)
+    spectral_shape:
+      train: 8000
+      val: 1000
+      test: 1000
+      policy: ood
+
+    # Domain 5: Difficulty - Difficulty OOD (merged visibility+snr)
+    # Total: 10,000 samples (8:1:1 split)
+    difficulty:
+      train: 8000
+      val: 1000
+      test: 1000
+      policy: ood
+
+    # Domain 6: System Variation - System OOD (merged cam+optics+isp+sensor)
+    # Total: 10,000 samples (8:1:1 split)
+    system_variation:
+      train: 8000
+      val: 1000
+      test: 1000
+      policy: ood
+
+  # ============================================================================
+  # Domain-specific overrides: Simplified to 6 core domains
+  # ============================================================================
+  domain_overrides:
+    # ================================================================
+    # Domain 2: Wavelength Shift - Wavelength OOD (merged blue+red)
+    # Physical meaning: Test dispersion generalization, verify r_m² ∝ m·λ·R relationship
+    # Design: Cover both ends - 460-480nm (blue) and 630-650nm (red)
+    # ================================================================
+    wavelength_shift:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: gaussian
+          # Merge blue and red wavelength ranges: random sampling covers both ends
+          center_nm: {min_nm: 460.0, max_nm: 650.0}  # Cover blue 460-480nm and red 630-650nm
+          fwhm_nm: {min_nm: 8.0, max_nm: 15.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.4e-7, wl_max_m: 6.7e-7}
+        spectral_num_samples: 41
+      constraints:
+        fringe_count_min: 8
+        fringe_count_max: 20
+
+    # ================================================================
+    # Domain 3: Bandwidth Extreme - Bandwidth OOD (merged laser+wider)
+    # Physical meaning: Test extreme cases of coherence length Lc = λ²/Δλ
+    # Design: 50% probability sampling laser-grade (0.5-2nm), 50% sampling wideband (20-35nm)
+    # ================================================================
+    bandwidth_extreme:
+      light:
+        mode: family
+        family:
+          # Use conditional sampling: laser-grade and wideband each account for 50%
+          # During actual sampling, family_id is selected based on random number
+          id: led_narrowband  # Default, will be dynamically selected during sampling
+          shape: gaussian
+          center_nm: {min_nm: 520.0, max_nm: 600.0}
+          # Cover both ranges: laser-grade (0.5-2nm) and wideband (20-35nm)
+          fwhm_nm: {min_nm: 0.5, max_nm: 35.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 1, max: 1}
+          grid: {wl_min_m: 4.5e-7, wl_max_m: 6.8e-7}
+        spectral_num_samples: 81  # Use larger value to cover wideband cases
+      constraints:
+        # For laser-grade: fringe_count_min: 8, max: 20
+        # For wideband: fringe_count_min: 5, max: 15
+        fringe_count_min: 5
+        fringe_count_max: 20
+        m_max: 20
+        min_rings: 5
+      params:
+        # Laser-grade requires high visibility
+        visibility:
+          min: 0.7
+          max: 1.0
+
+    # ================================================================
+    # Domain 4: Spectral Shape - Spectral shape OOD (multipeak only)
+    # Physical meaning: Test complex interference of multi-peak spectra, simulate real LED/fluorescent light sources
+    # Removed: shape_lorentzian (limited difference from Gaussian, weak theoretical contribution)
+    # ================================================================
+    spectral_shape:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: multipeak
+          center_nm: {min_nm: 520.0, max_nm: 600.0}
+          fwhm_nm: {min_nm: 5.0, max_nm: 12.0}
+          fwhm_dist: loguniform
+          num_peaks: {min: 2, max: 3}
+          peak_jitter_nm: 15.0
+          grid: {wl_min_m: 4.5e-7, wl_max_m: 6.8e-7}
+        spectral_num_samples: 51
+
+    # ================================================================
+    # Domain 5: Difficulty - Difficulty OOD (merged visibility+snr)
+    # Physical meaning: Test algorithm robustness under extreme conditions
+    # Merged: low_visibility + low_snr
+    # Removed: strong_blur (can be included in system_variation optics section)
+    # ================================================================
+    difficulty:
+      params:
+        # Low visibility
+        visibility:
+          min: 0.15
+          max: 0.35
+        # Low SNR
+        photons_per_pixel:
+          min: 80.0
+          max: 400.0
+        read_noise_e:
+          min: 12.0
+          max: 30.0
+
+    # ================================================================
+    # Domain 6: System Variation - System OOD (merged cam+optics+isp+sensor)
+    # Physical meaning: Test cross-system generalization (camera profile, optical PSF, ISP processing, sensor instances)
+    # Merged: cam + optics + isp + sensor_instance
+    # ================================================================
+    system_variation:
+      camera:
+        rgb:
+          profile: [camB_family_v1, camC_family_v1]  # Different camera profiles
+        isp:
+          enable: true
+          tone_curve: filmic  # Different tone curve
+          gamma: 2.2
+          sharpen_sigma_px: 1.0
+          sharpen_amount: 0.4
+          jpeg_roundtrip: true  # Enable JPEG compression
+          jpeg_quality: 70  # Low quality JPEG
+        instances:
+          split_instance_ids:
+            system_variation: [6, 7]  # Use specific sensor instances
+      optics:
+        psf_model: gaussian
+        airy_first_zero_px: 2.8  # Different PSF parameters
+
+  save_gt_maps: false
+  save_layer: L2
+
+sampling:
+  method: sobol
+
+# ============================================================================
+# IID Light Domain: Standard narrowband LED experimental configuration
+# ============================================================================
+light:
+  mode: family
+  family:
+    id: led_narrowband
+    shape: gaussian
+    center_nm: {min_nm: 520.0, max_nm: 600.0}
+    fwhm_nm: {min_nm: 8.0, max_nm: 15.0}
+    fwhm_dist: loguniform
+    num_peaks: {min: 1, max: 1}
+    grid: {wl_min_m: 4.5e-7, wl_max_m: 6.8e-7}
+  spectral_num_samples: 41
+
+optics:
+  psf_model: airy
+  airy_first_zero_px: 2.2
+
+camera:
+  mode: rgb
+  auto_exposure: true
+  target_mean: 0.45
+  max_gain: 8.0
+  raw_bit_depth: 12
+  rgb:
+    profile: camA_family_v1
+    qe_calibration_mode: absolute
+    apply_wb: true
+    wb_rgb: [1.0, 1.0, 1.0]
+    apply_ccm: false
+    sensor: bayer
+    cfa_pattern: RGGB
+    demosaic: bilinear
+  isp:
+    enable: true
+    tone_curve: gamma
+    gamma: 2.2
+    sharpen_sigma_px: 0.6
+    sharpen_amount: 0.25
+    jpeg_roundtrip: false
+    jpeg_quality: 95
+  instances:
+    enable: true
+    num_instances: 8
+    fpn_enable: true
+    prnu_sigma: 0.006
+    dsnu_sigma: 0.001
+    blur_sigma_px: 8.0
+    split_instance_ids:
+      iid: [0, 1, 2, 3, 4, 5]  # IID domain uses instances 0-5
+
+# ============================================================================
+# Physical Parameters (IID domain)
+# ============================================================================
+params:
+  wavelength_m:
+    min: 5.0e-7
+    max: 6.2e-7
+  refractive_index:
+    min: 1.0
+    max: 1.1
+  curvature_radius_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_x_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_y_m:
+    min: 0.02
+    max: 0.4
+  tilt_x:
+    min: -0.02
+    max: 0.02
+  tilt_y:
+    min: -0.02
+    max: 0.02
+  t0_m:
+    min: 0.0
+    max: 2.0e-6
+  phase_offset_rad:
+    min: 0.0
+    max: 6.283185307179586
+
+  # IID: Higher visibility to ensure clear fringes (increase min to enhance contrast)
+  visibility:
+    min: 0.7
+    max: 1.0
+  intensity_base:
+    min: 0.05
+    max: 0.30
+  intensity_contrast:
+    min: 0.7
+    max: 1.0
+
+  illumination_gradient:
+    gx: {min: -0.20, max: 0.20}
+    gy: {min: -0.20, max: 0.20}
+    radial: {min: -0.25, max: 0.25}
+  vignetting_strength:
+    min: 0.0
+    max: 0.4
+  blur_sigma_px:
+    min: 0.0
+    max: 1.5
+  center_offset_px:
+    max_abs: 40.0
+
+  # IID: Reasonable SNR (increase min to reduce noise impact)
+  photons_per_pixel:
+    min: 800.0
+    max: 8000.0
+  read_noise_e:
+    min: 0.0
+    max: 12.0
+  dark_offset:
+    min: 0.0
+    max: 0.06
+  saturation_level:
+    min: 0.90
+    max: 1.0
+  occlusion:
+    probability: 0.10
+    num_blobs: {min: 1, max: 3}
+    radius_px: {min: 6, max: 25}
+
+# ============================================================================
+# Constraints: Ensure fringes are in FOV and measurable
+# ============================================================================
+constraints:
+  enforce_rings_in_fov: true
+  r_px_min: 20  # Increase minimum inner ring radius to ensure minimum spacing >= 5px
+  r_px_max: 230
+  m_max: 25  # Reduce maximum order to decrease fringe density
+  min_rings: 8
+  max_tries: 150  # Increase retry count to reduce failure rate
+  strategy: resample_R
+  enforce_fringe_count: true
+  fringe_count_min: 8  # Lower minimum fringe count requirement
+  fringe_count_max: 20  # Significantly reduce maximum fringe count to avoid excessive density (originally 50→20)
+  # New: Ensure minimum visibility to avoid blank images
+  enforce_min_visibility: true
+  min_visibility_eff: 0.15  # Ensure V_eff >= 0.15 to avoid completely invisible fringes
+
+# ============================================================================
+# OOD Overrides (for Difficulty OOD)
+# ============================================================================
+ood_overrides:
+  # Default parameter adjustments for Difficulty OOD
+  # Note: visibility/SNR etc. are defined separately in split_overrides
+  blur_sigma_px:
+    min: 0.5
+    max: 2.5

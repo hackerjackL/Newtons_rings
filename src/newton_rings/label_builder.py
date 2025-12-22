@@ -201,9 +201,49 @@ def obs_meta_from_sim_params(sim_params: Dict[str, Any], sim_meta_out: Optional[
     return out
 
 
+def _fft_core(g: np.ndarray) -> np.ndarray:
+    """
+    Core FFT computation with windowing and normalization.
+    
+    Args:
+        g: 2D float64 array in [0, 1] range
+    
+    Returns:
+        uint8 log-magnitude spectrum
+    """
+    g = np.asarray(g, dtype=np.float64)
+    h, w = int(g.shape[0]), int(g.shape[1])
+
+    # Remove DC and reduce boundary leakage (cross artifacts) via windowing
+    g = g - float(np.mean(g))
+    if h >= 4 and w >= 4:
+        wy = np.hanning(h).astype(np.float64)
+        wx = np.hanning(w).astype(np.float64)
+        g = g * (wy[:, None] * wx[None, :])
+
+    F = np.fft.fftshift(np.fft.fft2(g))
+    mag = np.log1p(np.abs(F))
+
+    # Robust normalization: percentile clipping beats per-image min/max for readability
+    # (prevents a few extreme bins near center from crushing the dynamic range)
+    lo = float(np.percentile(mag, 1.0))
+    hi = float(np.percentile(mag, 99.5))
+    if not np.isfinite(lo):
+        lo = float(np.min(mag))
+    if not np.isfinite(hi) or hi <= lo:
+        hi = float(np.max(mag))
+
+    mag = np.clip(mag, lo, hi)
+    mag = (mag - lo) / float(max(hi - lo, 1e-12))
+    return (mag * 255.0 + 0.5).astype(np.uint8)
+
+
 def fft_log_spectrum_uint8(img: np.ndarray) -> np.ndarray:
     """
     Compute a display-friendly log-magnitude FFT spectrum (uint8, single channel).
+    
+    This version is for sRGB images (post-demosaic), and may contain artifacts
+    from the Bayer demosaic process at high frequencies.
 
     Notes:
     - This is a *method track* representation, not a physics measurement claim.
@@ -222,10 +262,53 @@ def fft_log_spectrum_uint8(img: np.ndarray) -> np.ndarray:
             g = x.astype(np.float64) / 65535.0
         else:
             g = x.astype(np.float64) / 255.0
-    g = np.asarray(g, dtype=np.float64)
-    g = g - float(np.mean(g))
-    F = np.fft.fftshift(np.fft.fft2(g))
-    mag = np.log1p(np.abs(F))
-    mag = mag - float(np.min(mag))
-    mag = mag / float(np.max(mag) + 1e-12)
-    return (mag * 255.0 + 0.5).astype(np.uint8)
+
+    return _fft_core(g)
+
+
+def fft_log_spectrum_from_raw_uint8(raw_img: np.ndarray) -> np.ndarray:
+    """
+    Compute a physics-clean log-magnitude FFT spectrum from RAW Bayer mosaic.
+    
+    This version operates on the RAW image (single-channel Bayer mosaic) BEFORE
+    demosaic, producing a spectrum free of demosaic artifacts. This is the 
+    preferred track for physics analysis and optical metrology.
+    
+    For Bayer images, we use the green channel (2x2 downsampled) which has
+    the highest sampling density and is most representative of the luminance.
+    
+    Notes:
+    - Source: RAW Bayer mosaic (pre-demosaic)
+    - No demosaic artifacts at high frequencies
+    - Suitable for: physics analysis, coherence measurement, fringe counting
+    """
+    x = np.asarray(raw_img)
+    
+    # Handle different input formats
+    if x.ndim == 3 and x.shape[-1] == 3:
+        # Already demosaiced RGB - fall back to luma conversion
+        # (This shouldn't happen if called correctly, but handle gracefully)
+        if x.dtype == np.uint16:
+            rgb = x.astype(np.float64) / 65535.0
+        else:
+            rgb = x.astype(np.float64) / 255.0
+        g = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+    else:
+        # Single channel - assume Bayer mosaic or grayscale
+        if x.dtype == np.uint16:
+            g = x.astype(np.float64) / 65535.0
+        else:
+            g = x.astype(np.float64) / 255.0
+        
+        # For Bayer mosaic, extract green channel (highest density)
+        # RGGB pattern: G at (0,1), (1,0) positions
+        # We take a 2x2 downsampled version using the average of G pixels
+        h, w = g.shape
+        if h >= 4 and w >= 4:
+            # Extract G1 at (0,1) and G2 at (1,0) from each 2x2 block
+            g1 = g[0::2, 1::2]  # G at row 0, col 1
+            g2 = g[1::2, 0::2]  # G at row 1, col 0
+            # Average the two green channels for better SNR
+            g = (g1 + g2) / 2.0
+
+    return _fft_core(g)

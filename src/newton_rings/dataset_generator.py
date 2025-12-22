@@ -12,6 +12,7 @@ License: MIT
 
 from __future__ import annotations
 
+import copy
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List
@@ -25,9 +26,7 @@ from newton_rings.config_utils import (
     effective_light_cfg,
     effective_optics_cfg,
     effective_params_cfg,
-    get_split_overrides,
-    get_split_policy,
-    group_splits_by_policy,
+    merge_cfg,
 )
 from newton_rings.io_utils import append_jsonl, ensure_dir
 from newton_rings.sample_renderer import render_one_sample
@@ -40,14 +39,17 @@ def generate_dataset_once_then_split(
     workers: int = 1
 ) -> None:
     """
-    Generate dataset with pool-then-split strategy.
+    Generate dataset with domain-based structure (v4.0+).
     
-    This approach:
-    1. Generates a sample pool for each policy (IID/OOD)
-    2. Assigns samples to splits from the pools
-    3. Prevents train/val/test contamination
+    New design: Each domain has train/val/test splits, enabling:
+    - Cross-domain evaluation
+    - Domain adaptation experiments
+    - Domain generalization studies
+    - Flexible train/test combinations
     
-    For OOD configurations, IID and OOD pools are generated separately.
+    Structure:
+    - domains: {domain_name: {train: N, val: M, test: K, policy: iid/ood}}
+    - Output: {domain}/{train,val,test} splits
     """
     img_cfg = cfg["image"]
     image_spec = {
@@ -62,159 +64,234 @@ def generate_dataset_once_then_split(
 
     ds = cfg["dataset"]
 
-    # v3: optional named_splits for multi-domain tests
-    named_splits = ds.get("named_splits", None)
-    if isinstance(named_splits, dict) and named_splits:
-        counts = {str(k): int(v) for k, v in named_splits.items()}
-        splits = list(counts.keys())
+    # v4.0: domain-based structure (new)
+    domains = ds.get("domains", None)
+    if isinstance(domains, dict) and domains:
+        # New domain-based structure
+        domain_configs = {}
+        all_splits = []
+        
+        for domain_name, domain_cfg in domains.items():
+            if not isinstance(domain_cfg, dict):
+                continue
+            
+            domain_configs[domain_name] = {
+                "train": int(domain_cfg.get("train", 0)),
+                "val": int(domain_cfg.get("val", 0)),
+                "test": int(domain_cfg.get("test", 0)),
+                "policy": str(domain_cfg.get("policy", "iid")).lower(),
+            }
+            
+            # Create split names: {domain}/{train|val|test}
+            for split_type in ["train", "val", "test"]:
+                if domain_configs[domain_name][split_type] > 0:
+                    split_name = f"{domain_name}/{split_type}"
+                    all_splits.append(split_name)
     else:
-        counts = {
-            "train": int(ds["num_train"]),
-            "val": int(ds["num_val"]),
-            "test": int(ds["num_test"])
-        }
-        splits = ["train", "val", "test"]
+        # Legacy: named_splits or num_train/val/test
+        named_splits = ds.get("named_splits", None)
+        if isinstance(named_splits, dict) and named_splits:
+            # Legacy v3 format: convert to domain structure
+            domain_configs = {}
+            all_splits = []
+            
+            # Extract IID splits
+            if "train" in named_splits or "val" in named_splits or "test_iid" in named_splits:
+                domain_configs["iid"] = {
+                    "train": int(named_splits.get("train", 0)),
+                    "val": int(named_splits.get("val", 0)),
+                    "test": int(named_splits.get("test_iid", 0)),
+                    "policy": "iid",
+                }
+                for split_type in ["train", "val", "test"]:
+                    if domain_configs["iid"][split_type] > 0:
+                        all_splits.append(f"iid/{split_type}")
+            
+            # Extract OOD splits (convert test_ood_* to domain structure)
+            for split_name, count in named_splits.items():
+                if split_name.startswith("test_ood_"):
+                    domain_name = split_name.replace("test_ood_", "")
+                    domain_configs[domain_name] = {
+                        "train": 0,  # Legacy: no train split
+                        "val": 0,   # Legacy: no val split
+                        "test": int(count),
+                        "policy": "ood",
+                    }
+                    if domain_configs[domain_name]["test"] > 0:
+                        all_splits.append(f"{domain_name}/test")
+        else:
+            # Legacy: simple train/val/test
+            domain_configs = {
+                "default": {
+                    "train": int(ds.get("num_train", 0)),
+                    "val": int(ds.get("num_val", 0)),
+                    "test": int(ds.get("num_test", 0)),
+                    "policy": "iid",
+                }
+            }
+            all_splits = []
+            for split_type in ["train", "val", "test"]:
+                if domain_configs["default"][split_type] > 0:
+                    all_splits.append(f"default/{split_type}")
 
     tracks = dataset_tracks(cfg)
 
-    # Clear old labels and create directories
-    for sp in splits:
-        p = out_dir / "labels" / f"{sp}.jsonl"
+    # Clear old labels and create directories for all splits
+    for split_name in all_splits:
+        # Split name format: "domain/train" -> label file: "domain_train.jsonl"
+        label_file = split_name.replace("/", "_") + ".jsonl"
+        p = out_dir / "labels" / label_file
         if p.exists():
             p.unlink()
-        ensure_dir(out_dir / "images" / sp)
+        
+        # Create image directories: images_*/{domain}/{train|val|test}
+        domain_name, split_type = split_name.split("/", 1)
         if "raw" in tracks:
-            ensure_dir(out_dir / "images_raw" / sp)
+            ensure_dir(out_dir / "images_raw" / domain_name / split_type)
         if "srgb" in tracks:
-            ensure_dir(out_dir / "images_srgb" / sp)
-        if "fft" in tracks:
-            ensure_dir(out_dir / "images_fft" / sp)
+            ensure_dir(out_dir / "images_srgb" / domain_name / split_type)
+        if "fft_phy" in tracks:
+            ensure_dir(out_dir / "images_fft_phy" / domain_name / split_type)
 
-    # Check if per-split params overrides exist
-    has_params_split_overrides = any(
-        isinstance(get_split_overrides(cfg, sp).get("params", None), dict) 
-        for sp in splits
-    )
-
-    groups = group_splits_by_policy(cfg, splits) if not has_params_split_overrides else {}
+    # Generate samples for each domain
     sampling_method = str(cfg["sampling"].get("method", "sobol"))
-
-    # Split-independent generation path (when params ranges differ by split)
-    if has_params_split_overrides:
-        for sp in splits:
-            n_total = int(counts.get(sp, 0))
-            if n_total <= 0:
+    
+    # Process each domain independently
+    for domain_name, domain_cfg in domain_configs.items():
+        domain_policy = domain_cfg["policy"]
+        
+        # Get domain-specific overrides (from domain_overrides)
+        domain_overrides = ds.get("domain_overrides", {}).get(domain_name, {})
+        
+        # Generate splits for this domain
+        for split_type in ["train", "val", "test"]:
+            n_samples = domain_cfg[split_type]
+            if n_samples <= 0:
                 continue
-
-            params_cfg = effective_params_cfg(cfg, sp)
-            flat_params, meta = sample_params(
-                n=n_total,
-                method=sampling_method,
-                seed=int(cfg["seed"]) + 7777 + (abs(hash(sp)) % 1000000),
-                param_cfg=params_cfg,
+            
+            split_name = f"{domain_name}/{split_type}"
+            
+            # Build effective config for this domain
+            domain_cfg_merged = merge_cfg_for_domain(cfg, domain_name, domain_overrides)
+            
+            # Generate samples
+            generate_domain_split(
+                cfg=domain_cfg_merged,
+                domain_name=domain_name,
+                split_type=split_type,
+                split_name=split_name,
+                n_samples=n_samples,
+                policy=domain_policy,
+                image_spec=image_spec,
+                layer=layer,
+                save_maps=save_maps,
+                tracks=tracks,
+                out_dir=out_dir,
+                workers=workers,
+                sampling_method=sampling_method,
+                base_seed=int(cfg.get("seed", 42)),
             )
-            meta = dict(meta)
-            meta["image"] = {"pixel_size_m": float(image_spec["pixel_size_m"])}
-            meta["_cfg_camera"] = effective_camera_cfg(cfg, sp)
-            meta["_cfg_light"] = effective_light_cfg(cfg, sp)
-            meta["_cfg_optics"] = effective_optics_cfg(cfg, sp)
-            meta["_seed_base"] = int(cfg.get("seed", 12345))
 
-            base_rng = np.random.default_rng(int(cfg["seed"]) + 99991 + (abs(hash(sp)) % 1000000))
-            per_sample_seeds = base_rng.integers(0, 2**31 - 1, size=n_total, dtype=np.int64)
 
-            tasks: List[Dict[str, Any]] = []
-            for i_local in range(n_total):
-                flat_sample = {k: float(v[i_local]) for k, v in flat_params.items()}
-                tasks.append({
-                    "out_dir": str(out_dir),
-                    "split": sp,
-                    "local_index": int(i_local),
-                    "seed": int(per_sample_seeds[i_local]),
-                    "image_spec": image_spec,
-                    "cfg": cfg,
-                    "params_cfg": params_cfg,
-                    "flat_sample": flat_sample,
-                    "meta": meta,
-                    "layer": layer,
-                    "save_maps": save_maps,
-                    "policy": get_split_policy(cfg, sp),
-                    "tracks": tracks,
-                })
+def merge_cfg_for_domain(base_cfg: Dict[str, Any], domain_name: str, domain_overrides: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge domain-specific overrides into base config."""
+    merged = copy.deepcopy(base_cfg)
+    
+    # Apply domain overrides using merge_cfg
+    if domain_overrides:
+        # Override light config
+        if "light" in domain_overrides:
+            merged["light"] = merge_cfg(merged.get("light", {}), domain_overrides["light"])
+        # Override camera config
+        if "camera" in domain_overrides:
+            merged["camera"] = merge_cfg(merged.get("camera", {}), domain_overrides["camera"])
+        # Override optics config
+        if "optics" in domain_overrides:
+            merged["optics"] = merge_cfg(merged.get("optics", {}), domain_overrides["optics"])
+        # Override params
+        if "params" in domain_overrides:
+            merged["params"] = merge_cfg(merged.get("params", {}), domain_overrides["params"])
+        # Override constraints
+        if "constraints" in domain_overrides:
+            merged["constraints"] = merge_cfg(merged.get("constraints", {}), domain_overrides["constraints"])
+    
+    return merged
 
-            if workers and int(workers) > 1:
-                with ProcessPoolExecutor(max_workers=int(workers)) as ex:
-                    it = ex.map(render_one_sample, tasks, chunksize=32)
-                    for label in tqdm(it, total=len(tasks), desc=f"generate_split:{sp}", ncols=100):
-                        append_jsonl(out_dir / "labels" / f"{label['split']}.jsonl", label)
-            else:
-                for task in tqdm(tasks, desc=f"generate_split:{sp}", ncols=100):
-                    label = render_one_sample(task)
-                    append_jsonl(out_dir / "labels" / f"{label['split']}.jsonl", label)
-        return
 
-    # Generate pools per policy, then assign to splits (default, leakage-safe)
-    for pol, pol_splits in groups.items():
-        n_total = sum(counts[s] for s in pol_splits)
-        if n_total <= 0:
-            continue
-
-        params_cfg = effective_params_cfg(cfg, pol_splits[0])
-        flat_params, meta = sample_params(
-            n=n_total,
-            method=sampling_method,
-            seed=int(cfg["seed"]) + (0 if pol == "iid" else 1234567),
-            param_cfg=params_cfg,
-        )
-        
-        meta = dict(meta)
-        meta["image"] = {"pixel_size_m": float(image_spec["pixel_size_m"])}
-        meta["_cfg_camera"] = effective_camera_cfg(cfg, pol_splits[0])
-        meta["_cfg_light"] = effective_light_cfg(cfg, pol_splits[0])
-        meta["_cfg_optics"] = effective_optics_cfg(cfg, pol_splits[0])
-        meta["_seed_base"] = int(cfg.get("seed", 12345))
-
-        base_rng = np.random.default_rng(int(cfg["seed"]) + (99991 if pol == "iid" else 199991))
-        per_sample_seeds = base_rng.integers(0, 2**31 - 1, size=n_total, dtype=np.int64)
-
-        split_local_index = {s: 0 for s in pol_splits}
-        tasks: List[Dict[str, Any]] = []
-        cursor = 0
-        
-        for s in pol_splits:
-            for _ in range(counts[s]):
-                i_local = split_local_index[s]
-                split_local_index[s] += 1
-
-                flat_sample = {k: float(v[cursor]) for k, v in flat_params.items()}
-                task = {
-                    "out_dir": str(out_dir),
-                    "split": s,
-                    "local_index": int(i_local),
-                    "seed": int(per_sample_seeds[cursor]),
-                    "image_spec": image_spec,
-                    "cfg": cfg,
-                    "params_cfg": effective_params_cfg(cfg, s),
-                    "flat_sample": flat_sample,
-                    "meta": dict(meta, **{
-                        "_cfg_camera": effective_camera_cfg(cfg, s),
-                        "_cfg_light": effective_light_cfg(cfg, s),
-                        "_cfg_optics": effective_optics_cfg(cfg, s),
-                    }),
-                    "layer": layer,
-                    "save_maps": save_maps,
-                    "policy": get_split_policy(cfg, s),
-                    "tracks": tracks,
-                }
-                tasks.append(task)
-                cursor += 1
-
-        if workers and int(workers) > 1:
-            with ProcessPoolExecutor(max_workers=int(workers)) as ex:
-                it = ex.map(render_one_sample, tasks, chunksize=32)
-                for label in tqdm(it, total=len(tasks), desc=f"generate_pool:{pol}", ncols=100):
-                    append_jsonl(out_dir / "labels" / f"{label['split']}.jsonl", label)
-        else:
-            for task in tqdm(tasks, desc=f"generate_pool:{pol}", ncols=100):
-                label = render_one_sample(task)
-                append_jsonl(out_dir / "labels" / f"{label['split']}.jsonl", label)
+def generate_domain_split(
+    cfg: Dict[str, Any],
+    domain_name: str,
+    split_type: str,
+    split_name: str,
+    n_samples: int,
+    policy: str,
+    image_spec: Dict[str, Any],
+    layer: str,
+    save_maps: bool,
+    tracks: tuple,
+    out_dir: Path,
+    workers: int,
+    sampling_method: str,
+    base_seed: int,
+) -> None:
+    """Generate samples for a single domain split."""
+    from newton_rings.config_utils import (
+        effective_camera_cfg,
+        effective_light_cfg,
+        effective_optics_cfg,
+        effective_params_cfg,
+    )
+    
+    # Get effective configs for this domain
+    params_cfg = effective_params_cfg(cfg, split_name)
+    
+    # Sample parameters
+    flat_params, meta = sample_params(
+        n=n_samples,
+        method=sampling_method,
+        seed=base_seed + abs(hash(split_name)) % 1000000,
+        param_cfg=params_cfg,
+    )
+    
+    meta = dict(meta)
+    meta["image"] = {"pixel_size_m": float(image_spec["pixel_size_m"])}
+    meta["_cfg_camera"] = effective_camera_cfg(cfg, split_name)
+    meta["_cfg_light"] = effective_light_cfg(cfg, split_name)
+    meta["_cfg_optics"] = effective_optics_cfg(cfg, split_name)
+    meta["_seed_base"] = base_seed
+    
+    # Generate per-sample seeds
+    base_rng = np.random.default_rng(base_seed + abs(hash(split_name)) % 1000000)
+    per_sample_seeds = base_rng.integers(0, 2**31 - 1, size=n_samples, dtype=np.int64)
+    
+    # Create tasks
+    tasks: List[Dict[str, Any]] = []
+    for i_local in range(n_samples):
+        flat_sample = {k: float(v[i_local]) for k, v in flat_params.items()}
+        tasks.append({
+            "out_dir": str(out_dir),
+            "split": split_name,  # Format: "domain/train"
+            "local_index": int(i_local),
+            "seed": int(per_sample_seeds[i_local]),
+            "image_spec": image_spec,
+            "cfg": cfg,
+            "params_cfg": params_cfg,
+            "flat_sample": flat_sample,
+            "meta": meta,
+            "layer": layer,
+            "save_maps": save_maps,
+            "policy": policy,
+            "tracks": tracks,
+        })
+    
+    # Execute tasks
+    label_file = split_name.replace("/", "_") + ".jsonl"
+    if workers and int(workers) > 1:
+        with ProcessPoolExecutor(max_workers=int(workers)) as ex:
+            it = ex.map(render_one_sample, tasks, chunksize=32)
+            for label in tqdm(it, total=len(tasks), desc=f"generate:{split_name}", ncols=100):
+                append_jsonl(out_dir / "labels" / label_file, label)
+    else:
+        for task in tqdm(tasks, desc=f"generate:{split_name}", ncols=100):
+            label = render_one_sample(task)
+            append_jsonl(out_dir / "labels" / label_file, label)

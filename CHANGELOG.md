@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [4.0.0] - 2025-12-19
+
+### Added
+- **Domain-based splits**: Complete restructure with independent train/val/test splits per domain
+- **Publication-grade benchmark**: New `configs/vis512_v4_publication_grade.yaml` and mini version for validation
+- **Multi-track output**: Three-track output (raw, srgb, fft_phy) for comprehensive analysis
+- **Six core domains**: IID, wavelength_shift, bandwidth_extreme, spectral_shape, difficulty, system_variation
+- **FFT physics track**: Physics-clean FFT spectrum from RAW (no demosaic artifacts)
+
+### Changed
+- **Configuration structure**: Domain-based configuration replacing named_splits
+- **Output organization**: Domain-based directory structure (`{domain}/{split}/`)
+- **Backward compatibility**: Automatic conversion from v3 named_splits to domain structure
+
+---
+
 ## [2.1.0] - 2025-12-19
 
 ### Added

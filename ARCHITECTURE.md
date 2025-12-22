@@ -132,73 +132,6 @@ io_utils.save_* (save to disk)
 
 ---
 
-## Usage Examples
-
-### 1. Core Rendering (Recommended for New Code)
-
-```python
-from newton_rings.core import NewtonRingsSimulator, ImageSpec
-from newton_rings.optics import build_spd
-from newton_rings.camera import linear_rgb_to_srgb_uint8
-import numpy as np
-
-# Create simulator
-img = ImageSpec(height=512, width=512, pixel_size_m=5e-6)
-sim = NewtonRingsSimulator(image=img)
-
-# Build parameters
-params = {
-    'wavelength_m': 5.5e-7,
-    'refractive_index': 1.5,
-    'curvature_radius_m': 10.0,
-    't0_m': 0,
-    'phase_offset_rad': 0,
-    'visibility': 0.95,
-    'vignetting_strength': 0,
-    'illumination_gx': 0,
-    'illumination_gy': 0,
-    'illumination_radial': 0,
-}
-
-# Render
-rng = np.random.default_rng(42)
-img_array, maps = sim.render(params, rng, layer='L2')
-```
-
-### 2. Dataset Generation (Backward Compatible)
-
-```python
-# Old code still works
-from newton_rings import generate_dataset_once_then_split, load_yaml
-
-cfg = load_yaml("configs/vis512_monochrome.yaml")
-generate_dataset_once_then_split(cfg, "out/dataset", workers=4)
-```
-
-### 3. Multi-Track Rendering (v3 Protocol)
-
-```python
-from newton_rings.core import NewtonRingsSimulator, ImageSpec
-import numpy as np
-
-img = ImageSpec(512, 512, 5e-6)
-sim = NewtonRingsSimulator(img)
-
-# RAW + sRGB dual track
-outputs, maps = sim.render_tracks(
-    params,
-    rng=np.random.default_rng(42),
-    tracks=('raw', 'srgb'),
-    layer='L2'
-)
-
-raw_16bit = outputs['raw']      # uint16, 12-bit ADC
-srgb_8bit = outputs['srgb']     # uint8, ISP processed
-metadata = outputs['_meta']     # Camera/light source metadata
-```
-
----
-
 ## Dependency Hierarchy
 
 ### Internal Dependencies (Bottom to Top)
@@ -237,6 +170,32 @@ Scientific: matplotlib (visualization, optional)
 | **Builder** | `rendering.params_builder` | Parameter building |
 | **Template Method** | `simulator.render()` | L0/L1/L2 template flow |
 | **Observer** | (Future) Progress callbacks | Rendering progress monitoring |
+
+---
+
+## Design Principles
+
+### 1. Single Responsibility Principle (SRP)
+Each module focuses on one thing:
+- `spectral.py` → Spectral computation
+- `constraints.py` → Constraint execution
+- `sequence.py` → Sequence generation
+
+### 2. Open-Closed Principle (OCP)
+- Open for extension: Can add new light source models, camera sensors
+- Closed for modification: Backward compatibility wrappers protect old interfaces
+
+### 3. Dependency Inversion Principle (DIP)
+- High-level modules (`rendering`) don't depend on low-level implementation details
+- Abstract parameter building logic through `params_builder`
+
+### 4. Interface Segregation Principle (ISP)
+- Sub-packages provide aggregated interfaces (`camera`, `optics`)
+- Users only import needed functionality
+
+### 5. Principle of Least Surprise
+- Maintain 100% backward compatibility
+- New import paths are semantically clear (`core`, `rendering`)
 
 ---
 
@@ -333,32 +292,6 @@ def enforce_custom_constraint(sim_params, cfg):
     """Custom physical constraint"""
     ...
 ```
-
----
-
-## Design Principles
-
-### 1. Single Responsibility Principle (SRP)
-Each module focuses on one thing:
-- `spectral.py` → Spectral computation
-- `constraints.py` → Constraint execution
-- `sequence.py` → Sequence generation
-
-### 2. Open-Closed Principle (OCP)
-- Open for extension: Can add new light source models, camera sensors
-- Closed for modification: Backward compatibility wrappers protect old interfaces
-
-### 3. Dependency Inversion Principle (DIP)
-- High-level modules (`rendering`) don't depend on low-level implementation details
-- Abstract parameter building logic through `params_builder`
-
-### 4. Interface Segregation Principle (ISP)
-- Sub-packages provide aggregated interfaces (`camera`, `optics`)
-- Users only import needed functionality
-
-### 5. Principle of Least Surprise
-- Maintain 100% backward compatibility
-- New import paths are semantically clear (`core`, `rendering`)
 
 ---
 

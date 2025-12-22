@@ -83,19 +83,8 @@ def main() -> None:
     cfg_resolved["config_source"] = str(cfg_path).replace("\\", "/")
     dump_yaml(out_dir / "dataset_config_resolved.yaml", cfg_resolved)
 
-    # Handle splits (v3 named_splits or legacy)
-    ds = cfg["dataset"]
-    named_splits = ds.get("named_splits", None)
-    if isinstance(named_splits, dict) and named_splits:
-        split_names = list(named_splits.keys())
-    else:
-        split_names = ["train", "val", "test"]
-
-    # Clear old labels
-    for sp in split_names:
-        p = out_dir / "labels" / f"{sp}.jsonl"
-        if p.exists():
-            p.unlink()
+    # Get dataset config
+    ds = cfg.get("dataset", {}) or {}
 
     # Apply command-line overrides
     if args.num_train is not None:
@@ -111,18 +100,38 @@ def main() -> None:
 
     # Write manifest
     tracks = list(dataset_tracks(cfg))
-    if isinstance(named_splits, dict) and named_splits:
-        splits_manifest = {str(k): int(v) for k, v in named_splits.items()}
+    
+    # v4.0: Support domain structure
+    domains = ds.get("domains", None)
+    if isinstance(domains, dict) and domains:
+        # New domain structure: build splits manifest from domains
+        splits_manifest = {}
+        for domain_name, domain_cfg in domains.items():
+            if isinstance(domain_cfg, dict):
+                for split_type in ["train", "val", "test"]:
+                    count = domain_cfg.get(split_type, 0)
+                    if count > 0:
+                        split_name = f"{domain_name}/{split_type}"
+                        splits_manifest[split_name] = int(count)
     else:
-        splits_manifest = {
-            "train": int(ds["num_train"]),
-            "val": int(ds["num_val"]),
-            "test": int(ds["num_test"]),
-        }
+        # Legacy: named_splits or num_train/val/test
+        named_splits = ds.get("named_splits", None)
+        if isinstance(named_splits, dict) and named_splits:
+            # Legacy v3 format
+            splits_manifest = {str(k): int(v) for k, v in named_splits.items()}
+        else:
+            # Legacy simple format
+            splits_manifest = {
+                "train": int(ds.get("num_train", 0)),
+                "val": int(ds.get("num_val", 0)),
+                "test": int(ds.get("num_test", 0)),
+            }
+    
     manifest = {
         "output_dir": str(out_dir).replace("\\", "/"),
         "tracks": tracks,
         "splits": splits_manifest,
+        "version": "4.0",  # Mark as v4.0 domain structure
     }
     (out_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
