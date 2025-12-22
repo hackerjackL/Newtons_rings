@@ -2,7 +2,7 @@
 # Newton's Rings Benchmark v4.0 - Publication Grade (Mini for Validation)
 # ============================================================================
 # This is a mini version of vis512_v4_publication_grade.yaml for quick validation
-# Each split generates only 10 images
+# Each domain generates 100 images (80 train, 10 val, 10 test)
 # ============================================================================
 
 version: 4
@@ -28,45 +28,51 @@ dataset:
   # ============================================================================
   domains:
     # Domain 1: IID - In-distribution baseline domain
+    # Total: 100 samples (8:1:1 split)
     iid:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: iid
 
     # Domain 2: Wavelength Shift - Wavelength OOD (merged blue+red)
+    # Total: 100 samples (8:1:1 split)
     wavelength_shift:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
 
     # Domain 3: Bandwidth Extreme - Bandwidth OOD (merged laser+wider)
+    # Total: 100 samples (8:1:1 split)
     bandwidth_extreme:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
 
     # Domain 4: Spectral Shape - Spectral shape OOD (multipeak only)
+    # Total: 100 samples (8:1:1 split)
     spectral_shape:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
 
     # Domain 5: Difficulty - Difficulty OOD (merged visibility+snr)
+    # Total: 100 samples (8:1:1 split)
     difficulty:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
 
     # Domain 6: System Variation - System OOD (merged cam+optics+isp+sensor)
+    # Total: 100 samples (8:1:1 split)
     system_variation:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
 
   # Domain-specific overrides (simplified to 6 core domains, Option A)

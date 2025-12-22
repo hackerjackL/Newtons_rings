@@ -14,34 +14,34 @@ dataset:
   - fft_phy
   domains:
     iid:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: iid
     wavelength_shift:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
     bandwidth_extreme:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
     spectral_shape:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
     difficulty:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
     system_variation:
-      train: 8
-      val: 1
-      test: 1
+      train: 80
+      val: 10
+      test: 10
       policy: ood
   domain_overrides:
     wavelength_shift:
@@ -65,14 +65,14 @@ dataset:
             wl_max_m: 6.7e-07
         spectral_num_samples: 41
       constraints:
-        fringe_count_min: 8
-        fringe_count_max: 18
+        fringe_count_min: 6
+        fringe_count_max: 15
       params:
         visibility:
-          min: 0.6
+          min: 0.7
           max: 1.0
         photons_per_pixel:
-          min: 1000.0
+          min: 1500.0
           max: 6000.0
     bandwidth_extreme:
       light:
@@ -84,8 +84,8 @@ dataset:
             min_nm: 520.0
             max_nm: 600.0
           fwhm_nm:
-            min_nm: 1.0
-            max_nm: 25.0
+            min_nm: 2.0
+            max_nm: 20.0
           fwhm_dist: loguniform
           num_peaks:
             min: 1
@@ -96,15 +96,15 @@ dataset:
         spectral_num_samples: 61
       constraints:
         fringe_count_min: 6
-        fringe_count_max: 18
-        m_max: 25
+        fringe_count_max: 15
+        m_max: 20
         min_rings: 6
       params:
         visibility:
-          min: 0.65
+          min: 0.7
           max: 1.0
         photons_per_pixel:
-          min: 1000.0
+          min: 1500.0
           max: 6000.0
     spectral_shape:
       light:
@@ -129,22 +129,22 @@ dataset:
         spectral_num_samples: 51
       params:
         visibility:
-          min: 0.6
+          min: 0.7
           max: 1.0
         photons_per_pixel:
-          min: 1000.0
+          min: 1500.0
           max: 6000.0
     difficulty:
       params:
         visibility:
-          min: 0.4
-          max: 0.6
+          min: 0.55
+          max: 0.75
         photons_per_pixel:
-          min: 400.0
-          max: 1200.0
+          min: 800.0
+          max: 1800.0
         read_noise_e:
-          min: 6.0
-          max: 15.0
+          min: 3.0
+          max: 10.0
     system_variation:
       camera:
         rgb:
@@ -169,10 +169,10 @@ dataset:
         airy_first_zero_px: 2.8
       params:
         visibility:
-          min: 0.6
+          min: 0.7
           max: 1.0
         photons_per_pixel:
-          min: 1000.0
+          min: 1500.0
           max: 6000.0
   save_gt_maps: false
   save_layer: L2
@@ -270,7 +270,7 @@ params:
     min: 0.0
     max: 6.283185307179586
   visibility:
-    min: 0.7
+    min: 0.75
     max: 1.0
   intensity_base:
     min: 0.05
@@ -297,11 +297,11 @@ params:
   center_offset_px:
     max_abs: 40.0
   photons_per_pixel:
-    min: 800.0
+    min: 1200.0
     max: 8000.0
   read_noise_e:
     min: 0.0
-    max: 12.0
+    max: 10.0
   dark_offset:
     min: 0.0
     max: 0.06
@@ -320,13 +320,13 @@ constraints:
   enforce_rings_in_fov: true
   r_px_min: 20
   r_px_max: 230
-  m_max: 25
-  min_rings: 8
+  m_max: 20
+  min_rings: 6
   max_tries: 150
   strategy: resample_R
   enforce_fringe_count: true
-  fringe_count_min: 8
-  fringe_count_max: 18
+  fringe_count_min: 6
+  fringe_count_max: 15
 ood_overrides:
   blur_sigma_px:
     min: 0.5
