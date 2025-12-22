@@ -19,13 +19,17 @@ Default behavior:
 
 Usage:
   # Pack current directory (recommended: run inside dataset folder)
-  python tools/upload_hf.py
+  python tools/zip_datasets.py
 
   # Pack a specific folder
-  python tools/upload_hf.py --data_dir out/big_vis512_real_lambda_20k
+  python tools/zip_datasets.py --data_dir out/vis512_v4_publication_mini
+
+  # Pack specific subdirectories separately (e.g., for Hugging Face upload)
+  python tools/zip_datasets.py --data_dir out/vis512_v4_publication_mini \
+    --pack_subdirs images_raw images_srgb images_fft_phy
 
   # Change shard size and disable compression
-  python tools/upload_hf.py --max_shard_mb 400 --compression none
+  python tools/zip_datasets.py --max_shard_mb 400 --compression none
 
 Author: Anonymous
 License: MIT
@@ -192,6 +196,53 @@ def pack_folder_to_shards(
     return packed_dir
 
 
+def pack_subdirs_separately(
+    base_dir: Path,
+    subdirs: List[str],
+    out_base: Path,
+    max_shard_mb: int = 800,
+    compression: str = "gz",
+    delete_source: bool = False,
+) -> List[Path]:
+    """
+    Pack multiple subdirectories separately, each into its own packed folder.
+    
+    Args:
+        base_dir: Base directory containing subdirectories to pack
+        subdirs: List of subdirectory names to pack (e.g., ["images_raw", "images_srgb"])
+        out_base: Base output directory (each subdir will be packed to out_base/<subdir_name>)
+        max_shard_mb: Shard size limit
+        compression: "gz" or "none"
+        delete_source: Whether to delete source after packing
+    
+    Returns:
+        List of packed directory paths
+    """
+    base_dir = Path(base_dir).resolve()
+    out_base = Path(out_base).resolve()
+    _ensure_dir(out_base)
+    
+    packed_dirs = []
+    for subdir_name in subdirs:
+        subdir_path = base_dir / subdir_name
+        if not subdir_path.exists() or not subdir_path.is_dir():
+            print(f"[WARN] Subdirectory not found: {subdir_path}, skipping...")
+            continue
+        
+        packed_dir = out_base / subdir_name
+        print(f"[PACK] Packing {subdir_path} -> {packed_dir}")
+        pack_folder_to_shards(
+            input_dir=subdir_path,
+            packed_dir=packed_dir,
+            max_shard_mb=max_shard_mb,
+            compression=compression,
+            delete_source=delete_source,
+        )
+        packed_dirs.append(packed_dir)
+    
+    return packed_dirs
+
+
 def main():
     parser = argparse.ArgumentParser(description="Pack a folder into tar shards (binary)")
     parser.add_argument(
@@ -220,9 +271,40 @@ def main():
         "--delete_source", action="store_true",
         help="After packing, delete the input directory to save disk space (DANGEROUS)."
     )
+    parser.add_argument(
+        "--pack_subdirs", type=str, nargs="+", default=None,
+        help=(
+            "Pack specific subdirectories separately (e.g., --pack_subdirs images_raw images_srgb images_fft_phy). "
+            "Each subdirectory will be packed into its own folder in _packed/. "
+            "If not specified, packs the entire data_dir."
+        )
+    )
     args = parser.parse_args()
     
     data_dir = Path(args.data_dir).resolve()
+    
+    # If --pack_subdirs is specified, pack each subdirectory separately
+    if args.pack_subdirs:
+        if args.out_dir is not None:
+            out_base = Path(args.out_dir).resolve()
+        else:
+            # Default: _packed/<data_dir_name>
+            name = data_dir.name if data_dir.name not in {"", ".", ".."} else data_dir.resolve().name
+            out_base = (data_dir.parent / "_packed" / name).resolve()
+        
+        print(f"[PACK] Packing subdirectories separately: {args.pack_subdirs}")
+        packed_dirs = pack_subdirs_separately(
+            base_dir=data_dir,
+            subdirs=args.pack_subdirs,
+            out_base=out_base,
+            max_shard_mb=int(args.max_shard_mb),
+            compression=str(args.compression).lower(),
+            delete_source=bool(args.delete_source),
+        )
+        print(f"[PACK] Completed! Packed {len(packed_dirs)} subdirectories to {out_base}")
+        return
+    
+    # Original behavior: pack entire directory
     if args.out_dir is not None:
         packed_dir = Path(args.out_dir).resolve()
     else:
