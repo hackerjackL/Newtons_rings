@@ -1,6 +1,0 @@
-rel_path,sha256,size_bytes,mtime,abs_path
-dataset_config_resolved.yaml,sha256:53d3b6d97f9e711c0dce821670dd7542a7b1d2f9edf7c310015d858325931c01,1608,2025-12-18T13:33:35.466967+00:00,/root/autodl-tmp/out/big_vis512_narrow_20k/dataset_config_resolved.yaml
-labels/test.jsonl,sha256:e4cf4442d7359ec0c852f57ff4d222c301d69fe8ac14d2a9fb73572010987979,7524652,2025-12-18T13:34:29.436755+00:00,/root/autodl-tmp/out/big_vis512_narrow_20k/labels/test.jsonl
-labels/train.jsonl,sha256:35a8bfae9a323aa9e252cf497a21e9dcb468b22d1d352a39cfd33bf695032f5f,60246777,2025-12-18T13:34:19.561158+00:00,/root/autodl-tmp/out/big_vis512_narrow_20k/labels/train.jsonl
-labels/val.jsonl,sha256:5fcf90ffd257c1d4a435b7133a565bbeb7ad7f024dd36242f97fc0b79e3a7b51,7520750,2025-12-18T13:34:25.096932+00:00,/root/autodl-tmp/out/big_vis512_narrow_20k/labels/val.jsonl
-manifest.json,sha256:6a9f1c7f1a2b8a1c0d1d3e93b538b1204280eac3a010a02227535e2de9a8fa2d,120,2025-12-18T13:34:29.456754+00:00,/root/autodl-tmp/out/big_vis512_narrow_20k/manifest.json

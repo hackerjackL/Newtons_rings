@@ -1,6 +1,0 @@
-rel_path,sha256,size_bytes,mtime,abs_path
-dataset_config_resolved.yaml,sha256:500bed61903179ff8f4ea60faaad593bcadb6050da10e9e44621157156f322fb,1656,2025-12-18T13:32:40.901225+00:00,/root/autodl-tmp/out/big_vis512_real_lambda_20k/dataset_config_resolved.yaml
-labels/test.jsonl,sha256:e4efa401f58df5740bdac70895d7887c6470999c399c233c7b39c720730d47f5,7453066,2025-12-18T13:33:35.006986+00:00,/root/autodl-tmp/out/big_vis512_real_lambda_20k/labels/test.jsonl
-labels/train.jsonl,sha256:25a401a48d0eb6bde55c10c4eb081001778ebd93a48f577dbb720efc4622488b,59673287,2025-12-18T13:33:25.143392+00:00,/root/autodl-tmp/out/big_vis512_real_lambda_20k/labels/train.jsonl
-labels/val.jsonl,sha256:f95c46ee1cb6cf75e41bf8949735a229fb339f33406a2dd795abf202c174eade,7449540,2025-12-18T13:33:30.599167+00:00,/root/autodl-tmp/out/big_vis512_real_lambda_20k/labels/val.jsonl
-manifest.json,sha256:f3e9882248850e80d67e93f88152c6428f4e95f9d563051c6c298ea6bb5ca07b,125,2025-12-18T13:33:35.030985+00:00,/root/autodl-tmp/out/big_vis512_real_lambda_20k/manifest.json

@@ -1,2 +1,0 @@
-dataset,checksums_json,total_rows,ok,mismatch,missing,extra,include_images
-out/big_vis512_ood_20k,out/big_vis512_ood_20k/checksums.json,6,5,0,0,1,False
