@@ -107,7 +107,10 @@ def _make_grid_no_gap(
     grid_hw: Tuple[int, int] = (3, 3),
     resize_hw: Optional[Tuple[int, int]] = None,
 ) -> None:
-    """Create a fixed-size no-gap grid montage."""
+    """Create a fixed-size no-gap grid montage.
+
+    Keeps RGB images in color; keeps grayscale as single channel.
+    """
     gh, gw = grid_hw
     assert gh > 0 and gw > 0
     if len(image_paths) == 0:
@@ -115,8 +118,13 @@ def _make_grid_no_gap(
 
     imgs: List[Image.Image] = []
     for p in image_paths:
-        img = Image.open(p).convert("L")
-        imgs.append(img)
+        im = Image.open(p)
+        # Preserve RGB when available; otherwise use L
+        if im.mode not in ("RGB", "RGBA"):
+            im = im.convert("L")
+        else:
+            im = im.convert("RGB")
+        imgs.append(im)
 
     if resize_hw is None:
         # Use the first image size as tile size
@@ -124,7 +132,8 @@ def _make_grid_no_gap(
     else:
         tile_h, tile_w = resize_hw
 
-    canvas = Image.new("L", (tile_w * gw, tile_h * gh))
+    canvas_mode = "RGB" if imgs[0].mode == "RGB" else "L"
+    canvas = Image.new(canvas_mode, (tile_w * gw, tile_h * gh))
 
     for i in range(min(len(imgs), gh * gw)):
         r = i // gw
@@ -411,8 +420,8 @@ def main() -> None:
             # Look for files like {domain}_{split}/physics_verify_*.jsonl
             for subdir in verify_physics_dir.iterdir():
                 if subdir.is_dir():
-                    # Try to parse {domain}_{split} format
-                    parts = subdir.name.split("_", 1)
+                    # Try to parse {domain}_{split} format (domain may contain underscores)
+                    parts = subdir.name.rsplit("_", 1)
                     if len(parts) == 2:
                         domain, split = parts
                         if split in args.splits:
