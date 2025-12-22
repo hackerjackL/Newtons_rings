@@ -1,0 +1,29 @@
+{
+  "output_dir": "out/vis512_v4_publication_mini",
+  "tracks": [
+    "raw",
+    "srgb",
+    "fft_phy"
+  ],
+  "splits": {
+    "iid/train": 8,
+    "iid/val": 1,
+    "iid/test": 1,
+    "wavelength_shift/train": 8,
+    "wavelength_shift/val": 1,
+    "wavelength_shift/test": 1,
+    "bandwidth_extreme/train": 8,
+    "bandwidth_extreme/val": 1,
+    "bandwidth_extreme/test": 1,
+    "spectral_shape/train": 8,
+    "spectral_shape/val": 1,
+    "spectral_shape/test": 1,
+    "difficulty/train": 8,
+    "difficulty/val": 1,
+    "difficulty/test": 1,
+    "system_variation/train": 8,
+    "system_variation/val": 1,
+    "system_variation/test": 1
+  },
+  "version": "4.0"
+}

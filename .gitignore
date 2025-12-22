@@ -15,7 +15,7 @@ dist/
 build/
 
 # Generated datasets (DO NOT COMMIT - upload to cloud storage separately)
-out/
+
 data/
 datasets/
 *.npy

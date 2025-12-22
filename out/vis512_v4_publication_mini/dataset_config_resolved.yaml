@@ -1,0 +1,334 @@
+version: 4
+output_dir: out/vis512_v4_publication_mini
+seed: 42
+image:
+  height: 512
+  width: 512
+  pixel_size_m: 3.45e-06
+  bit_depth: 8
+  gamma: 1.0
+dataset:
+  tracks:
+  - raw
+  - srgb
+  - fft_phy
+  domains:
+    iid:
+      train: 8
+      val: 1
+      test: 1
+      policy: iid
+    wavelength_shift:
+      train: 8
+      val: 1
+      test: 1
+      policy: ood
+    bandwidth_extreme:
+      train: 8
+      val: 1
+      test: 1
+      policy: ood
+    spectral_shape:
+      train: 8
+      val: 1
+      test: 1
+      policy: ood
+    difficulty:
+      train: 8
+      val: 1
+      test: 1
+      policy: ood
+    system_variation:
+      train: 8
+      val: 1
+      test: 1
+      policy: ood
+  domain_overrides:
+    wavelength_shift:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: gaussian
+          center_nm:
+            min_nm: 460.0
+            max_nm: 650.0
+          fwhm_nm:
+            min_nm: 8.0
+            max_nm: 15.0
+          fwhm_dist: loguniform
+          num_peaks:
+            min: 1
+            max: 1
+          grid:
+            wl_min_m: 4.4e-07
+            wl_max_m: 6.7e-07
+        spectral_num_samples: 41
+      constraints:
+        fringe_count_min: 8
+        fringe_count_max: 18
+      params:
+        visibility:
+          min: 0.6
+          max: 1.0
+        photons_per_pixel:
+          min: 1000.0
+          max: 6000.0
+    bandwidth_extreme:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: gaussian
+          center_nm:
+            min_nm: 520.0
+            max_nm: 600.0
+          fwhm_nm:
+            min_nm: 1.0
+            max_nm: 25.0
+          fwhm_dist: loguniform
+          num_peaks:
+            min: 1
+            max: 1
+          grid:
+            wl_min_m: 4.5e-07
+            wl_max_m: 6.8e-07
+        spectral_num_samples: 61
+      constraints:
+        fringe_count_min: 6
+        fringe_count_max: 18
+        m_max: 25
+        min_rings: 6
+      params:
+        visibility:
+          min: 0.65
+          max: 1.0
+        photons_per_pixel:
+          min: 1000.0
+          max: 6000.0
+    spectral_shape:
+      light:
+        mode: family
+        family:
+          id: led_narrowband
+          shape: multipeak
+          center_nm:
+            min_nm: 520.0
+            max_nm: 600.0
+          fwhm_nm:
+            min_nm: 6.0
+            max_nm: 12.0
+          fwhm_dist: loguniform
+          num_peaks:
+            min: 2
+            max: 3
+          peak_jitter_nm: 12.0
+          grid:
+            wl_min_m: 4.5e-07
+            wl_max_m: 6.8e-07
+        spectral_num_samples: 51
+      params:
+        visibility:
+          min: 0.6
+          max: 1.0
+        photons_per_pixel:
+          min: 1000.0
+          max: 6000.0
+    difficulty:
+      params:
+        visibility:
+          min: 0.4
+          max: 0.6
+        photons_per_pixel:
+          min: 400.0
+          max: 1200.0
+        read_noise_e:
+          min: 6.0
+          max: 15.0
+    system_variation:
+      camera:
+        rgb:
+          profile:
+          - camB_family_v1
+          - camC_family_v1
+        isp:
+          enable: true
+          tone_curve: filmic
+          gamma: 2.2
+          sharpen_sigma_px: 1.0
+          sharpen_amount: 0.4
+          jpeg_roundtrip: true
+          jpeg_quality: 75
+        instances:
+          split_instance_ids:
+            sensor_instance:
+            - 6
+            - 7
+      optics:
+        psf_model: gaussian
+        airy_first_zero_px: 2.8
+      params:
+        visibility:
+          min: 0.6
+          max: 1.0
+        photons_per_pixel:
+          min: 1000.0
+          max: 6000.0
+  save_gt_maps: false
+  save_layer: L2
+sampling:
+  method: sobol
+light:
+  mode: family
+  family:
+    id: led_narrowband
+    shape: gaussian
+    center_nm:
+      min_nm: 520.0
+      max_nm: 600.0
+    fwhm_nm:
+      min_nm: 8.0
+      max_nm: 15.0
+    fwhm_dist: loguniform
+    num_peaks:
+      min: 1
+      max: 1
+    grid:
+      wl_min_m: 4.5e-07
+      wl_max_m: 6.8e-07
+  spectral_num_samples: 41
+optics:
+  psf_model: airy
+  airy_first_zero_px: 2.2
+camera:
+  mode: rgb
+  auto_exposure: true
+  target_mean: 0.45
+  max_gain: 8.0
+  raw_bit_depth: 12
+  rgb:
+    profile: camA_family_v1
+    qe_calibration_mode: absolute
+    apply_wb: true
+    wb_rgb:
+    - 1.0
+    - 1.0
+    - 1.0
+    apply_ccm: false
+    sensor: bayer
+    cfa_pattern: RGGB
+    demosaic: bilinear
+  isp:
+    enable: true
+    tone_curve: gamma
+    gamma: 2.2
+    sharpen_sigma_px: 0.6
+    sharpen_amount: 0.25
+    jpeg_roundtrip: false
+    jpeg_quality: 95
+  instances:
+    enable: true
+    num_instances: 8
+    fpn_enable: true
+    prnu_sigma: 0.006
+    dsnu_sigma: 0.001
+    blur_sigma_px: 8.0
+    split_instance_ids:
+      iid:
+      - 0
+      - 1
+      - 2
+      - 3
+      - 4
+      - 5
+params:
+  wavelength_m:
+    min: 5.0e-07
+    max: 6.2e-07
+  refractive_index:
+    min: 1.0
+    max: 1.1
+  curvature_radius_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_x_m:
+    min: 0.02
+    max: 0.4
+  curvature_radius_y_m:
+    min: 0.02
+    max: 0.4
+  tilt_x:
+    min: -0.02
+    max: 0.02
+  tilt_y:
+    min: -0.02
+    max: 0.02
+  t0_m:
+    min: 0.0
+    max: 2.0e-06
+  phase_offset_rad:
+    min: 0.0
+    max: 6.283185307179586
+  visibility:
+    min: 0.7
+    max: 1.0
+  intensity_base:
+    min: 0.05
+    max: 0.3
+  intensity_contrast:
+    min: 0.7
+    max: 1.0
+  illumination_gradient:
+    gx:
+      min: -0.2
+      max: 0.2
+    gy:
+      min: -0.2
+      max: 0.2
+    radial:
+      min: -0.25
+      max: 0.25
+  vignetting_strength:
+    min: 0.0
+    max: 0.4
+  blur_sigma_px:
+    min: 0.0
+    max: 1.5
+  center_offset_px:
+    max_abs: 40.0
+  photons_per_pixel:
+    min: 800.0
+    max: 8000.0
+  read_noise_e:
+    min: 0.0
+    max: 12.0
+  dark_offset:
+    min: 0.0
+    max: 0.06
+  saturation_level:
+    min: 0.9
+    max: 1.0
+  occlusion:
+    probability: 0.1
+    num_blobs:
+      min: 1
+      max: 3
+    radius_px:
+      min: 6
+      max: 25
+constraints:
+  enforce_rings_in_fov: true
+  r_px_min: 20
+  r_px_max: 230
+  m_max: 25
+  min_rings: 8
+  max_tries: 150
+  strategy: resample_R
+  enforce_fringe_count: true
+  fringe_count_min: 8
+  fringe_count_max: 18
+ood_overrides:
+  blur_sigma_px:
+    min: 0.5
+    max: 2.5
+config_source: configs/vis512_v4_publication_grade_mini.yaml
