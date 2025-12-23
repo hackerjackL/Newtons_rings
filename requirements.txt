@@ -4,5 +4,14 @@ PyYAML
 scipy
 tqdm
 alibabacloud-oss-v2
+opencv-python  # Required for hough_circles baseline (optional for other methods)
+matplotlib  # Required for visualization tools
+seaborn  # Required for better plot styling
+pandas  # Required for data processing and analysis
+torch  # Required for deep learning baselines
+torchvision  # Required for deep learning baselines
+timm  # Required for vision transformer and modern architectures
+scikit-learn  # Required for machine learning baselines (Random Forest, SVR, Gradient Boosting, Ridge) and T4 classification evaluation
+xgboost  # Required for XGBoost baseline (optional)
 
 

@@ -227,14 +227,21 @@ def _compute_summary_stats(values: np.ndarray) -> Dict[str, float]:
 
 def _evaluate_group(
     ground_truths: List[GroundTruth],
-    predictions: Dict[int, Dict]
+    predictions: Dict[int, Dict],
+    return_per_sample: bool = False
 ) -> Dict:
     """
     Evaluate a group of samples.
     
+    Args:
+        ground_truths: List of ground truth samples
+        predictions: Dictionary mapping index to prediction dict
+        return_per_sample: If True, also return per-sample error data
+    
     Returns metrics for:
     - R_rel_err: Relative error in curvature radius
     - center_px_err: Euclidean center localization error (pixels)
+    - per_sample_errors: (if return_per_sample=True) List of per-sample error dicts
     """
     rel_errors = []
     center_errors = []
@@ -247,6 +254,7 @@ def _evaluate_group(
     t4_f1 = []
     t4_mae_matched = []
     missing = 0
+    per_sample_errors = []  # Store per-sample errors
     
     for gt in ground_truths:
         pred = predictions.get(gt.index)
@@ -264,8 +272,23 @@ def _evaluate_group(
         y_pred = float(pred["pred_center_y_px"])
         center_err = np.hypot(x_pred - gt.x0_px, y_pred - gt.y0_px)
         center_errors.append(center_err)
+        
+        # Store per-sample error data
+        if return_per_sample:
+            sample_error = {
+                "index": int(gt.index),
+                "R_rel_err": float(rel_err),
+                "center_px_err": float(center_err),
+                "pred_R_m": float(R_pred),
+                "gt_R_m": float(gt.R_m),
+                "pred_center_x_px": float(x_pred),
+                "pred_center_y_px": float(y_pred),
+                "gt_center_x_px": float(gt.x0_px),
+                "gt_center_y_px": float(gt.y0_px),
+            }
 
         # T3: ring radii sequence error (if provided)
+        ring_mae_val = None
         if "pred_ring_radii_px" in pred and gt.gt_ring_radii_px is not None:
             pr = pred.get("pred_ring_radii_px", None)
             if isinstance(pr, list) and pr and gt.gt_ring_radii_px:
@@ -273,9 +296,14 @@ def _evaluate_group(
                 gt_r = np.array([float(x) for x in gt.gt_ring_radii_px], dtype=np.float64)
                 k = int(min(pred_r.size, gt_r.size))
                 if k > 0:
-                    ring_mae.append(float(np.mean(np.abs(pred_r[:k] - gt_r[:k]))))
+                    ring_mae_val = float(np.mean(np.abs(pred_r[:k] - gt_r[:k])))
+                    ring_mae.append(ring_mae_val)
                     ring_count_pred.append(int(pred_r.size))
                     ring_count_gt.append(int(gt_r.size))
+                    if return_per_sample:
+                        sample_error["ring_radii_px_mae"] = ring_mae_val
+                        sample_error["ring_count_pred"] = int(pred_r.size)
+                        sample_error["ring_count_gt"] = int(gt_r.size)
 
         # T4: fringe detection (Precision/Recall/F1) using in-FOV GT when available
         if "pred_ring_radii_px" in pred:
@@ -314,12 +342,25 @@ def _evaluate_group(
                     t4_f1.append(f1)
                     if abs_err:
                         t4_mae_matched.append(float(np.mean(np.array(abs_err, dtype=np.float64))))
+                    
+                    if return_per_sample:
+                        sample_error["t4_fringe_precision"] = float(prec)
+                        sample_error["t4_fringe_recall"] = float(rec)
+                        sample_error["t4_fringe_f1"] = float(f1)
+                        if abs_err:
+                            sample_error["t4_fringe_mae_matched_px"] = float(np.mean(np.array(abs_err, dtype=np.float64)))
+            
+            if return_per_sample:
+                per_sample_errors.append(sample_error)
     
     out = {
         "missing": int(missing),
         "R_rel_err": _compute_summary_stats(np.array(rel_errors, dtype=np.float64)),
         "center_px_err": _compute_summary_stats(np.array(center_errors, dtype=np.float64)),
     }
+    
+    if return_per_sample:
+        out["per_sample_errors"] = per_sample_errors
     if ring_mae:
         out["ring_radii_px_mae"] = _compute_summary_stats(np.array(ring_mae, dtype=np.float64))
         out["ring_count_pred"] = _compute_summary_stats(np.array(ring_count_pred, dtype=np.float64))
@@ -357,6 +398,11 @@ def main() -> None:
         "--labels_dir", type=str, default=None,
         help="Optional labels directory (default: DATASET_DIR/labels). Useful for protocol views."
     )
+    parser.add_argument(
+        "--save_per_sample_errors", type=str, default=None,
+        help="Path to save per-sample errors JSONL file (e.g., errors_per_sample.jsonl). "
+             "Enables bootstrap CI and statistical analysis with real data."
+    )
     args = parser.parse_args()
 
     dataset_dir = Path(args.dataset_dir)
@@ -389,10 +435,35 @@ def main() -> None:
         predictions = _load_predictions(dataset_dir, pred_dir, pred_file, split)
         ground_truths = list(gt_map.values())
 
+        # Check if we need to save per-sample errors
+        save_per_sample = args.save_per_sample_errors is not None
+        all_per_sample_errors = []  # Collect all per-sample errors across splits
+
         # Overall metrics for this split
+        overall_result = _evaluate_group(ground_truths, predictions, return_per_sample=save_per_sample)
+        if save_per_sample and "per_sample_errors" in overall_result:
+            for err in overall_result["per_sample_errors"]:
+                err["split"] = split
+                # Add domain information
+                gt = gt_map.get(err["index"])
+                if gt:
+                    err["domain_light_family"] = gt.domain_light_family
+                    err["domain_light_shape"] = gt.domain_light_shape
+                    err["domain_light_bandwidth_bin"] = gt.domain_light_bandwidth_bin
+                    err["domain_cam_profile"] = gt.domain_cam_profile
+                    err["domain_optics_psf_model"] = gt.domain_optics_psf_model
+                    err["domain_isp_tone_curve"] = gt.domain_isp_tone_curve
+                    err["domain_sensor_instance"] = gt.domain_sensor_instance
+                    err["domain_track"] = gt.domain_track
+                    err["measurability_bin"] = gt.measurability_bin
+                    err["policy"] = gt.policy
+                all_per_sample_errors.extend(overall_result["per_sample_errors"])
+            # Remove per_sample_errors from overall result (keep only summary stats)
+            overall_result = {k: v for k, v in overall_result.items() if k != "per_sample_errors"}
+        
         split_report = {
             "pred_metadata": _pred_field_uniques(predictions, keys=("protocol", "train_track", "input_track")),
-            "overall": _evaluate_group(ground_truths, predictions),
+            "overall": overall_result,
             "by_light_mode": {},
             "by_spectrum_id": {},
             "by_camera_mode": {},
@@ -419,21 +490,21 @@ def main() -> None:
         for gt in ground_truths:
             by_light.setdefault(gt.light_mode, []).append(gt)
         for light_mode, gts in by_light.items():
-            split_report["by_light_mode"][light_mode] = _evaluate_group(gts, predictions)
+            split_report["by_light_mode"][light_mode] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by spectrum_id (v3)
         by_spd: Dict[str, List[GroundTruth]] = {}
         for gt in ground_truths:
             by_spd.setdefault(gt.light_spectrum_id, []).append(gt)
         for sid, gts in by_spd.items():
-            split_report["by_spectrum_id"][sid] = _evaluate_group(gts, predictions)
+            split_report["by_spectrum_id"][sid] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by camera_mode
         by_cam_mode: Dict[str, List[GroundTruth]] = {}
         for gt in ground_truths:
             by_cam_mode.setdefault(gt.camera_mode, []).append(gt)
         for cam_mode, gts in by_cam_mode.items():
-            split_report["by_camera_mode"][cam_mode] = _evaluate_group(gts, predictions)
+            split_report["by_camera_mode"][cam_mode] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by camera_profile (meaningful mainly for RGB)
         by_cam_prof: Dict[str, List[GroundTruth]] = {}
@@ -441,14 +512,14 @@ def main() -> None:
             key = gt.camera_profile if gt.camera_mode in ("rgb", "color", "colour") else "none"
             by_cam_prof.setdefault(key, []).append(gt)
         for prof, gts in by_cam_prof.items():
-            split_report["by_camera_profile"][prof] = _evaluate_group(gts, predictions)
+            split_report["by_camera_profile"][prof] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by camera_sensor
         by_sensor: Dict[str, List[GroundTruth]] = {}
         for gt in ground_truths:
             by_sensor.setdefault(gt.camera_sensor, []).append(gt)
         for sname, gts in by_sensor.items():
-            split_report["by_camera_sensor"][sname] = _evaluate_group(gts, predictions)
+            split_report["by_camera_sensor"][sname] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by CFA pattern (meaningful mainly for Bayer)
         by_pat: Dict[str, List[GroundTruth]] = {}
@@ -456,28 +527,28 @@ def main() -> None:
             key = gt.camera_cfa_pattern if gt.camera_sensor in ("bayer", "cfa") else "none"
             by_pat.setdefault(key, []).append(gt)
         for pat, gts in by_pat.items():
-            split_report["by_cfa_pattern"][pat] = _evaluate_group(gts, predictions)
+            split_report["by_cfa_pattern"][pat] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by policy (iid/ood)
         by_policy: Dict[str, List[GroundTruth]] = {}
         for gt in ground_truths:
             by_policy.setdefault(gt.policy, []).append(gt)
         for policy, gts in by_policy.items():
-            split_report["by_policy"][policy] = _evaluate_group(gts, predictions)
+            split_report["by_policy"][policy] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by view protocol
         by_vp: Dict[str, List[GroundTruth]] = {}
         for gt in ground_truths:
             by_vp.setdefault(gt.view_protocol, []).append(gt)
         for vp, gts in by_vp.items():
-            split_report["by_view_protocol"][vp] = _evaluate_group(gts, predictions)
+            split_report["by_view_protocol"][vp] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # Group by view track
         by_vt: Dict[str, List[GroundTruth]] = {}
         for gt in ground_truths:
             by_vt.setdefault(gt.view_track, []).append(gt)
         for vt, gts in by_vt.items():
-            split_report["by_view_track"][vt] = _evaluate_group(gts, predictions)
+            split_report["by_view_track"][vt] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         # v3: Group by domains.* (if present)
         def _group_and_eval(key_fn, out_key: str) -> None:
@@ -486,7 +557,7 @@ def main() -> None:
                 k = str(key_fn(gt) or "unknown")
                 groups2.setdefault(k, []).append(gt)
             for k, gts in groups2.items():
-                split_report[out_key][k] = _evaluate_group(gts, predictions)
+                split_report[out_key][k] = _evaluate_group(gts, predictions, return_per_sample=False)
 
         _group_and_eval(lambda gt: gt.domain_light_family, "by_domain_light_family")
         _group_and_eval(lambda gt: gt.domain_light_shape, "by_domain_light_shape")
@@ -499,6 +570,15 @@ def main() -> None:
         _group_and_eval(lambda gt: gt.measurability_bin, "by_measurability_bin")
 
         report["splits"][split] = split_report
+
+    # Save per-sample errors if requested
+    if save_per_sample and all_per_sample_errors:
+        per_sample_path = Path(args.save_per_sample_errors)
+        per_sample_path.parent.mkdir(parents=True, exist_ok=True)
+        with per_sample_path.open("w", encoding="utf-8") as f:
+            for err in all_per_sample_errors:
+                f.write(json.dumps(err, ensure_ascii=False) + "\n")
+        print(f"Per-sample errors saved to: {per_sample_path} ({len(all_per_sample_errors)} samples)")
 
     # Output report
     report_json = json.dumps(report, ensure_ascii=False, indent=2)
