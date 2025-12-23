@@ -21,7 +21,7 @@ datasets/
 *.npy
 *.npz
 out/
-
+result/
 # Large files
 
 *.zip
