@@ -88,7 +88,6 @@ dataset:
         family:
           id: led_narrowband
           shape: gaussian
-          # Cover both blue (460-500nm) and red (620-650nm) ends
           center_nm: {min_nm: 460.0, max_nm: 650.0}
           fwhm_nm: {min_nm: 8.0, max_nm: 15.0}
           fwhm_dist: loguniform
@@ -96,17 +95,8 @@ dataset:
           grid: {wl_min_m: 4.4e-7, wl_max_m: 6.7e-7}
         spectral_num_samples: 41
       constraints:
-        fringe_count_min: 6
-        fringe_count_max: 15
-      params:
-        # Increase visibility lower bound to ensure clearer fringes
-        visibility:
-          min: 0.7
-          max: 1.0
-        # Increase SNR lower bound
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
+        fringe_count_min: 8
+        fringe_count_max: 20
 
     # ================================================================
     # Domain 3: Bandwidth Extreme - Bandwidth OOD (merged laser+wider)
@@ -121,27 +111,23 @@ dataset:
           id: led_narrowband
           shape: gaussian
           center_nm: {min_nm: 520.0, max_nm: 600.0}
-          # Narrow bandwidth range: extremely narrow (2-4nm) and moderate wide bandwidth (12-20nm)
-          # Avoid too wide bandwidth causing complete fringe disappearance
-          fwhm_nm: {min_nm: 2.0, max_nm: 20.0}
+          # Cover both ranges: laser-grade (0.5-2nm) and wideband (20-35nm)
+          fwhm_nm: {min_nm: 0.5, max_nm: 35.0}
           fwhm_dist: loguniform
           num_peaks: {min: 1, max: 1}
           grid: {wl_min_m: 4.5e-7, wl_max_m: 6.8e-7}
-        spectral_num_samples: 61  # Wide bandwidth requires more sampling points
+        spectral_num_samples: 81  # Use larger value to cover wideband cases
       constraints:
-        fringe_count_min: 6
-        fringe_count_max: 15
+        # For laser-grade: fringe_count_min: 8, max: 20
+        # For wideband: fringe_count_min: 5, max: 15
+        fringe_count_min: 5
+        fringe_count_max: 20
         m_max: 20
-        min_rings: 6
+        min_rings: 5
       params:
-        # Increase visibility lower bound to ensure clearer fringes
         visibility:
           min: 0.7
           max: 1.0
-        # Increase SNR lower bound
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
 
     # ================================================================
     # Domain 4: Spectral Shape - Spectral shape OOD (multipeak only)
@@ -156,21 +142,12 @@ dataset:
           id: led_narrowband
           shape: multipeak
           center_nm: {min_nm: 520.0, max_nm: 600.0}
-          fwhm_nm: {min_nm: 6.0, max_nm: 12.0}
+          fwhm_nm: {min_nm: 5.0, max_nm: 12.0}
           fwhm_dist: loguniform
           num_peaks: {min: 2, max: 3}
-          peak_jitter_nm: 12.0  # Reduce jitter to avoid excessive complexity
+          peak_jitter_nm: 15.0
           grid: {wl_min_m: 4.5e-7, wl_max_m: 6.8e-7}
         spectral_num_samples: 51
-      params:
-        # Increase visibility lower bound to ensure clearer fringes
-        visibility:
-          min: 0.7
-          max: 1.0
-        # Increase SNR lower bound
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
 
     # ================================================================
     # Domain 5: Difficulty - Difficulty OOD (merged visibility+snr)
@@ -181,14 +158,14 @@ dataset:
     difficulty:
       params:
         visibility:
-          min: 0.55
-          max: 0.75
+          min: 0.15
+          max: 0.35
         photons_per_pixel:
-          min: 800.0
-          max: 1800.0
+          min: 80.0
+          max: 400.0
         read_noise_e:
-          min: 3.0
-          max: 10.0
+          min: 12.0
+          max: 30.0
 
     # ================================================================
     # Domain 6: System Variation - System OOD (merged cam+optics+isp+sensor)
@@ -199,7 +176,7 @@ dataset:
     system_variation:
       camera:
         rgb:
-          profile: [camB_family_v1, camC_family_v1]  # Different QE curves
+          profile: [camB_family_v1, camC_family_v1]  # Different camera profiles
         isp:
           enable: true
           tone_curve: filmic
@@ -207,22 +184,13 @@ dataset:
           sharpen_sigma_px: 1.0
           sharpen_amount: 0.4
           jpeg_roundtrip: true
-          jpeg_quality: 75  # Increase JPEG quality to reduce compression loss
+          jpeg_quality: 70  # Low quality JPEG
         instances:
           split_instance_ids:
-            sensor_instance: [6, 7]  # Different sensor instances
+            system_variation: [6, 7]  # Use specific sensor instances
       optics:
         psf_model: gaussian
         airy_first_zero_px: 2.8
-      params:
-        # Increase visibility lower bound to ensure clearer fringes
-        visibility:
-          min: 0.7
-          max: 1.0
-        # Increase SNR lower bound
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
 
   save_gt_maps: false
   save_layer: L2
@@ -309,7 +277,7 @@ params:
     max: 6.283185307179586
 
   visibility:
-    min: 0.75
+    min: 0.7
     max: 1.0
   intensity_base:
     min: 0.05
@@ -332,11 +300,11 @@ params:
     max_abs: 40.0
 
   photons_per_pixel:
-    min: 1200.0
+    min: 800.0
     max: 8000.0
   read_noise_e:
     min: 0.0
-    max: 10.0
+    max: 12.0
   dark_offset:
     min: 0.0
     max: 0.06
@@ -352,13 +320,13 @@ constraints:
   enforce_rings_in_fov: true
   r_px_min: 20  # Increase minimum inner ring radius to ensure minimum spacing >= 5px
   r_px_max: 230
-  m_max: 20  # Reduce maximum order to decrease fringe density
-  min_rings: 6  # Lower minimum ring count requirement
+  m_max: 25  # Reduce maximum order to decrease fringe density
+  min_rings: 8
   max_tries: 150  # Increase retry count to reduce failure rate
   strategy: resample_R
   enforce_fringe_count: true
-  fringe_count_min: 6  # Lower minimum fringe count requirement
-  fringe_count_max: 15  # Lower maximum fringe count to avoid excessive density, ensure clear fringes
+  fringe_count_min: 8  # Lower minimum fringe count requirement
+  fringe_count_max: 20  # Lower maximum fringe count to avoid excessive density, ensure clear fringes
 
 ood_overrides:
   blur_sigma_px:

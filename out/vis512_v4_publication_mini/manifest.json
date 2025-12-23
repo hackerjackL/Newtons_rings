@@ -2,8 +2,7 @@
   "output_dir": "out/vis512_v4_publication_mini",
   "tracks": [
     "raw",
-    "srgb",
-    "fft_phy"
+    "srgb"
   ],
   "splits": {
     "iid/train": 80,

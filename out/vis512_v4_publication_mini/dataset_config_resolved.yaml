@@ -11,7 +11,6 @@ dataset:
   tracks:
   - raw
   - srgb
-  - fft_phy
   domains:
     iid:
       train: 80
@@ -65,15 +64,8 @@ dataset:
             wl_max_m: 6.7e-07
         spectral_num_samples: 41
       constraints:
-        fringe_count_min: 6
-        fringe_count_max: 15
-      params:
-        visibility:
-          min: 0.7
-          max: 1.0
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
+        fringe_count_min: 8
+        fringe_count_max: 20
     bandwidth_extreme:
       light:
         mode: family
@@ -84,8 +76,8 @@ dataset:
             min_nm: 520.0
             max_nm: 600.0
           fwhm_nm:
-            min_nm: 2.0
-            max_nm: 20.0
+            min_nm: 0.5
+            max_nm: 35.0
           fwhm_dist: loguniform
           num_peaks:
             min: 1
@@ -93,19 +85,16 @@ dataset:
           grid:
             wl_min_m: 4.5e-07
             wl_max_m: 6.8e-07
-        spectral_num_samples: 61
+        spectral_num_samples: 81
       constraints:
-        fringe_count_min: 6
-        fringe_count_max: 15
+        fringe_count_min: 5
+        fringe_count_max: 20
         m_max: 20
-        min_rings: 6
+        min_rings: 5
       params:
         visibility:
           min: 0.7
           max: 1.0
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
     spectral_shape:
       light:
         mode: family
@@ -116,35 +105,28 @@ dataset:
             min_nm: 520.0
             max_nm: 600.0
           fwhm_nm:
-            min_nm: 6.0
+            min_nm: 5.0
             max_nm: 12.0
           fwhm_dist: loguniform
           num_peaks:
             min: 2
             max: 3
-          peak_jitter_nm: 12.0
+          peak_jitter_nm: 15.0
           grid:
             wl_min_m: 4.5e-07
             wl_max_m: 6.8e-07
         spectral_num_samples: 51
-      params:
-        visibility:
-          min: 0.7
-          max: 1.0
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
     difficulty:
       params:
         visibility:
-          min: 0.55
-          max: 0.75
+          min: 0.15
+          max: 0.35
         photons_per_pixel:
-          min: 800.0
-          max: 1800.0
+          min: 80.0
+          max: 400.0
         read_noise_e:
-          min: 3.0
-          max: 10.0
+          min: 12.0
+          max: 30.0
     system_variation:
       camera:
         rgb:
@@ -158,22 +140,15 @@ dataset:
           sharpen_sigma_px: 1.0
           sharpen_amount: 0.4
           jpeg_roundtrip: true
-          jpeg_quality: 75
+          jpeg_quality: 70
         instances:
           split_instance_ids:
-            sensor_instance:
+            system_variation:
             - 6
             - 7
       optics:
         psf_model: gaussian
         airy_first_zero_px: 2.8
-      params:
-        visibility:
-          min: 0.7
-          max: 1.0
-        photons_per_pixel:
-          min: 1500.0
-          max: 6000.0
   save_gt_maps: false
   save_layer: L2
 sampling:
@@ -270,7 +245,7 @@ params:
     min: 0.0
     max: 6.283185307179586
   visibility:
-    min: 0.75
+    min: 0.7
     max: 1.0
   intensity_base:
     min: 0.05
@@ -297,11 +272,11 @@ params:
   center_offset_px:
     max_abs: 40.0
   photons_per_pixel:
-    min: 1200.0
+    min: 800.0
     max: 8000.0
   read_noise_e:
     min: 0.0
-    max: 10.0
+    max: 12.0
   dark_offset:
     min: 0.0
     max: 0.06
@@ -320,15 +295,15 @@ constraints:
   enforce_rings_in_fov: true
   r_px_min: 20
   r_px_max: 230
-  m_max: 20
-  min_rings: 6
+  m_max: 25
+  min_rings: 8
   max_tries: 150
   strategy: resample_R
   enforce_fringe_count: true
-  fringe_count_min: 6
-  fringe_count_max: 15
+  fringe_count_min: 8
+  fringe_count_max: 20
 ood_overrides:
   blur_sigma_px:
     min: 0.5
     max: 2.5
-config_source: configs/vis512_v4_publication_grade_mini.yaml
+config_source: configs/vis512_publication_grade_mini.yaml
