@@ -150,9 +150,13 @@ def generate_domain_split_torch_batched(
     
     params_cfg = effective_params_cfg(cfg, split_name)
     
+    import hashlib
+    # Use stable hash for reproducibility
+    split_hash = int(hashlib.md5(split_name.encode("utf-8")).hexdigest(), 16)
+    
     # Sample ALL params on CPU first (Sobol/Random needs global view or sequential)
     # Using existing sampling infrastructure to guarantee match with original pipeline
-    flat_params_all, meta_sample = sample_params(n=n_samples, method=sampling_method, seed=base_seed + abs(hash(split_name)) % 1000000, param_cfg=params_cfg)
+    flat_params_all, meta_sample = sample_params(n=n_samples, method=sampling_method, seed=base_seed + split_hash % 1000000, param_cfg=params_cfg)
     
     # Prepare Meta
     meta = dict(meta_sample)
@@ -163,7 +167,7 @@ def generate_domain_split_torch_batched(
     meta["_seed_base"] = base_seed
     
     # Per-sample seeds
-    base_rng = np.random.default_rng(base_seed + abs(hash(split_name)) % 1000000)
+    base_rng = np.random.default_rng(base_seed + split_hash % 1000000)
     per_sample_seeds = base_rng.integers(0, 2**31 - 1, size=n_samples, dtype=np.int64)
     
     label_file_path = out_dir / "labels" / (split_name.replace("/", "_") + ".jsonl")

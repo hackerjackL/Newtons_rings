@@ -244,10 +244,13 @@ def generate_domain_split(
     params_cfg = effective_params_cfg(cfg, split_name)
     
     # Sample parameters
+    import hashlib
+    # Use stable hash for reproducibility across runs/platforms
+    split_hash = int(hashlib.md5(split_name.encode("utf-8")).hexdigest(), 16)
     flat_params, meta = sample_params(
         n=n_samples,
         method=sampling_method,
-        seed=base_seed + abs(hash(split_name)) % 1000000,
+        seed=base_seed + split_hash % 1000000,
         param_cfg=params_cfg,
     )
     
@@ -259,7 +262,7 @@ def generate_domain_split(
     meta["_seed_base"] = base_seed
     
     # Generate per-sample seeds
-    base_rng = np.random.default_rng(base_seed + abs(hash(split_name)) % 1000000)
+    base_rng = np.random.default_rng(base_seed + split_hash % 1000000)
     per_sample_seeds = base_rng.integers(0, 2**31 - 1, size=n_samples, dtype=np.int64)
     
     # Create tasks
