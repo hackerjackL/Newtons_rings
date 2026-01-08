@@ -211,6 +211,38 @@ Each module focuses on one thing:
 
 ---
 
+## Torch Backend (Physics-Invariant, Engineering Optimization)
+
+### Overview
+- 新增并行目录 `src/newton_rings_torch/`，在不改变任何物理公式与语义的前提下，以 PyTorch 张量实现数据生成的数值路径（CPU/GPU）。
+- 接口与标签保持与现版一致（render/render_tracks、JSONL 字段、PNG 路径结构），仅在 `_meta` 中记录 device/dtype（可选）。
+
+### Module Mapping
+- `core/simulator_torch.py`（NewtonRingsSimulatorTorch）
+- `core/spectral_torch.py`（光谱积分与可见度衰减）
+- `core/imaging_utils_torch.py`（网格/照明/遮挡/量化）
+- `core/psf_torch.py`（Gaussian/Airy 卷积，边界行为与现版对齐）
+- `noise_model_torch.py`（泊松/高斯噪声与传感器电子→DN）
+- `bayer_torch.py`（mosaic 与 bilinear 去马赛克）
+- `isp_torch.py`（WB/CCM/Tone/USM；JPEG I/O 仍在 CPU）
+- `light_sources_torch.py`（SPD/光谱网格构建）
+- `rendering/single_sample_torch.py`、`rendering/sequence_torch.py`
+- `dataset_generator_torch.py`（微批执行与落盘协议一致）
+- `generate_dataset_torch.py`（CLI 入口，支持 device/dtype/micro_batch）
+
+### Devices and Dtypes
+- 支持 `compute.device={cpu,cuda}` 与 `compute.dtype={float32,float64}`；默认 float32。
+- Windows 环境推荐单进程 + 微批执行，避免多进程 CUDA 上下文问题。
+
+### Consistency Guarantees
+- 物理公式与参数含义不变；随机性与统计量（均值/方差）与现版对齐。
+- 卷积边界与核归一化严格匹配现版；Airy 核默认与 SciPy 行为一致。
+
+### Validation
+- 单元与端到端对齐测试：像素级 MAE/PSNR/SSIM、标签字段一致性、统计一致性。
+
+---
+
 ## Code Metrics
 
 | Metric | Value |
