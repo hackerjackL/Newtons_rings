@@ -2,7 +2,7 @@ import torch
 from typing import Dict, Tuple
 
 
-def compute_coherence_length(wavelengths_m: torch.Tensor, weights: torch.Tensor) -> Dict[str, float]:
+def compute_coherence_length(wavelengths_m: torch.Tensor, weights: torch.Tensor) -> Dict[str, torch.Tensor]:
     """
     Compute coherence length.
     wavelengths_m: (N,)
@@ -10,43 +10,56 @@ def compute_coherence_length(wavelengths_m: torch.Tensor, weights: torch.Tensor)
     """
     wl = wavelengths_m.to(torch.float64).reshape(-1)
     w = weights.to(torch.float64).reshape(-1)
-    w_sum = float(torch.sum(w).item())
-    if w_sum <= 0 or wl.numel() == 0:
-        lam0 = float(wl[0].item()) if wl.numel() > 0 else 5.5e-7
-        return {"center_m": lam0, "sigma_lambda_m": 0.0, "coherence_length_m": float("inf"), "fwhm_effective_m": 0.0}
-    w = w / w_sum
-    lam_mean = float(torch.sum(w * wl).item())
-    var_lambda = float(torch.sum(w * (wl - lam_mean) ** 2).item())
-    sigma_lambda = float(torch.sqrt(torch.clamp(torch.tensor(var_lambda), min=0.0)).item())
-    if sigma_lambda > 1e-15:
-        Lc = (lam_mean ** 2) / (2.0 * 3.141592653589793 * sigma_lambda)
-    else:
-        Lc = float("inf")
-    fwhm_eff = 2.0 * float(torch.sqrt(torch.tensor(2.0).log() * 2.0).item()) * sigma_lambda
-    return {"center_m": lam_mean, "sigma_lambda_m": sigma_lambda, "coherence_length_m": float(Lc), "fwhm_effective_m": fwhm_eff}
+    w_sum = torch.sum(w)
+    
+    # Avoid graph break with conditional logic on .item()
+    # If we are in torch.compile, we should avoid this.
+    # We use torch.where or similar if possible, but here we just need safe division.
+    
+    mask = w_sum > 0
+    w_safe = torch.where(mask, w / torch.clamp(w_sum, min=1e-12), w)
+    
+    lam_mean = torch.sum(w_safe * wl)
+    var_lambda = torch.sum(w_safe * (wl - lam_mean) ** 2)
+    sigma_lambda = torch.sqrt(torch.clamp(var_lambda, min=0.0))
+    
+    # Use a large value instead of inf to keep it as tensor
+    Lc = torch.where(sigma_lambda > 1e-15, 
+                     (lam_mean ** 2) / (2.0 * 3.141592653589793 * sigma_lambda),
+                     torch.tensor(1e10, dtype=torch.float64, device=wl.device))
+    
+    fwhm_eff = 2.35482 * sigma_lambda # 2 * sqrt(2 * ln 2)
+    
+    return {
+        "center_m": lam_mean, 
+        "sigma_lambda_m": sigma_lambda, 
+        "coherence_length_m": Lc, 
+        "fwhm_effective_m": fwhm_eff
+    }
 
 
-def coherence_decay_factor(opd_m: torch.Tensor, coherence_length_m: float, decay_model: str = "gaussian") -> torch.Tensor:
+def coherence_decay_factor(opd_m: torch.Tensor, coherence_length_m: torch.Tensor, decay_model: str = "gaussian") -> torch.Tensor:
     """
     Compute visibility decay.
     opd_m: (B, H, W) or (H, W)
-    coherence_length_m: scalar float
+    coherence_length_m: scalar tensor
     """
     opd = opd_m.to(torch.float64)
-    Lc = float(coherence_length_m)
+    Lc = coherence_length_m
     
-    if Lc <= 0 or not torch.isfinite(torch.tensor(Lc)):
-        return torch.ones_like(opd, dtype=torch.float64)
-    if Lc > 1e6:
-        return torch.ones_like(opd, dtype=torch.float64)
+    # Gaussian decay
+    gamma = torch.exp(-0.5 * (opd / Lc) ** 2)
     
-    if str(decay_model).lower() in ("gaussian", "gauss"):
-        gamma = torch.exp(-0.5 * (opd / Lc) ** 2)
-    elif str(decay_model).lower() in ("lorentzian", "lorentz", "cauchy"):
+    # Optional: support other models without string comparison if possible, 
+    # but for torch.compile, constant strings are okay.
+    if decay_model.lower() in ("lorentzian", "lorentz", "cauchy"):
         gamma = torch.exp(-torch.abs(opd) / Lc)
-    else:
-        gamma = torch.exp(-0.5 * (opd / Lc) ** 2)
-    return torch.clamp(gamma, 0.0, 1.0).to(torch.float64)
+        
+    # Clamp and handle large Lc
+    gamma = torch.where(Lc > 1e6, torch.ones_like(gamma), gamma)
+    gamma = torch.where(Lc <= 0, torch.ones_like(gamma), gamma)
+    
+    return torch.clamp(gamma, 0.0, 1.0)
 
 
 def broadband_interference_intensity(phase_coeff: torch.Tensor, wavelengths_m: torch.Tensor, weights: torch.Tensor, phi0, visibility, base, contrast, use_coherence_decay: bool = True, decay_model: str = "gaussian", refractive_index: float = 1.0) -> Tuple[torch.Tensor, Dict[str, float]]:
@@ -72,19 +85,15 @@ def broadband_interference_intensity(phase_coeff: torch.Tensor, wavelengths_m: t
     base_t = _to_tensor(base)
     con_t = _to_tensor(contrast)
 
-    w_sum = float(torch.sum(w).item())
-    if w_sum > 0:
-        w = w / w_sum
+    w_sum = torch.sum(w)
+    w = torch.where(w_sum > 0, w / torch.clamp(w_sum, min=1e-12), w)
     
     coh_info = compute_coherence_length(wl, w)
     Lc = coh_info["coherence_length_m"]
     
     opd_m = torch.abs(phase_coeff.to(torch.float64)) / (2.0 * 3.141592653589793)
     
-    if use_coherence_decay and torch.isfinite(torch.tensor(Lc)) and Lc > 0:
-        gamma = coherence_decay_factor(opd_m, Lc, decay_model=decay_model)
-    else:
-        gamma = torch.ones_like(phase_coeff, dtype=torch.float64)
+    gamma = coherence_decay_factor(opd_m, Lc, decay_model=decay_model) if use_coherence_decay else torch.ones_like(phase_coeff, dtype=torch.float64)
     
     I_dc = base_t + con_t * 0.5
     
@@ -149,20 +158,16 @@ def broadband_interference_rgb(phase_coeff: torch.Tensor, wavelengths_m: torch.T
         phi0_ex = phi0_t.unsqueeze(-1) if isinstance(phi0_t, torch.Tensor) else phi0
 
     w_total = torch.sum(w_rgb, dim=0)
-    w_total_sum = float(torch.sum(w_total).item())
-    if w_total_sum > 0:
-        w_total = w_total / w_total_sum
+    w_total_sum = torch.sum(w_total)
+    w_total = torch.where(w_total_sum > 0, w_total / torch.clamp(w_total_sum, min=1e-12), w_total)
         
     coh_info = compute_coherence_length(wl, w_total)
     Lc = coh_info["coherence_length_m"]
     
     opd_m = torch.abs(phase_coeff.to(torch.float64)) / (2.0 * 3.141592653589793)
     
-    if use_coherence_decay and torch.isfinite(torch.tensor(Lc)) and Lc > 0:
-        gamma = coherence_decay_factor(opd_m, Lc, decay_model=decay_model)
-    else:
-        gamma = torch.ones_like(phase_coeff, dtype=torch.float64)
-        
+    gamma = coherence_decay_factor(opd_m, Lc, decay_model=decay_model) if use_coherence_decay else torch.ones_like(phase_coeff, dtype=torch.float64)
+    
     # MEMORY OPTIMIZATION: Avoid huge (B, H, W, N) tensor for phi and cos_phi.
     # Instead of creating `phi` and `cos_phi` upfront, we compute sum directly if possible.
     # But PyTorch `sum` over calculated tensor still materializes it.
@@ -208,13 +213,8 @@ def broadband_interference_rgb(phase_coeff: torch.Tensor, wavelengths_m: torch.T
         cos_sum_b = torch.zeros((b, h, w_img), dtype=torch.float64, device=phase_coeff.device)
 
     # Normalize weights per channel
-    w_rgb_norm = torch.zeros_like(w_rgb)
-    w_sums = []
-    for c in range(3):
-        s = torch.sum(w_rgb[c, :])
-        w_sums.append(float(s.item()))
-        if s > 0:
-            w_rgb_norm[c, :] = w_rgb[c, :] / s
+    w_sums = torch.sum(w_rgb, dim=1) # (3,)
+    w_rgb_norm = w_rgb / torch.clamp(w_sums.view(3, 1), min=1e-12)
             
     # Chunked Loop
     for i in range(0, N, chunk_size):
@@ -250,17 +250,16 @@ def broadband_interference_rgb(phase_coeff: torch.Tensor, wavelengths_m: torch.T
     I_b = I_c_base + scale * cos_sum_b
     
     # Apply channel gains (energy conservation)
-    w_total_sum = w_total_sum + 1e-12
-    g_r = w_sums[0] / w_total_sum
-    g_g = w_sums[1] / w_total_sum
-    g_b = w_sums[2] / w_total_sum
+    safe_total_sum = w_total_sum + 1e-12
+    g_r = w_sums[0] / safe_total_sum
+    g_g = w_sums[1] / safe_total_sum
+    g_b = w_sums[2] / safe_total_sum
     
     I_rgb = torch.stack([I_r * g_r, I_g * g_g, I_b * g_b], dim=-1) # (B, H, W, 3)
     
     # Global norm
-    g_max = float(torch.max(torch.sum(w_rgb, dim=1)).item())
-    if g_max > 0:
-        I_rgb = I_rgb / g_max
+    g_max = torch.max(w_sums)
+    I_rgb = torch.where(g_max > 0, I_rgb / g_max, I_rgb)
         
     I_rgb = torch.clamp(I_rgb, 0.0, 1.0)
     

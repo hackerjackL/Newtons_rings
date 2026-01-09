@@ -21,6 +21,7 @@ datasets/
 *.npy
 *.npz
 out/
+runs/
 result/
 # Large files
 

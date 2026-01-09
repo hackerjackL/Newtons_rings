@@ -1,0 +1,126 @@
+version: 4
+output_dir: out/vis512_raw
+seed: 42
+
+image:
+  width: 512
+  height: 512
+  pixel_size_m: 5.0e-6
+  bit_depth: 16  # 提升为 16-bit 以匹配 RAW 数据动态范围
+
+dataset:
+  name: "newton_rings_raw"
+  description: "Balanced RAW benchmark (~3000 samples) with 16-bit support"
+  tracks: [raw]
+  domains:
+    industrial_sodium:
+      train: 500
+      val: 100
+      test: 100
+      policy: iid
+    scientific_red:
+      train: 500
+      val: 100
+      test: 100
+      policy: iid
+    scientific_blue:
+      train: 500
+      val: 100
+      test: 100
+      policy: iid
+    cheap_microscope:
+      train: 500
+      val: 100
+      test: 100
+      policy: ood
+
+  domain_overrides:
+    industrial_sodium:
+      light: {mode: monochrome}
+      camera:
+        mode: rgb
+        rgb: {sensor: bayer, wb_rgb: [1.2, 0.8, 1.0], apply_wb: true}
+      params:
+        wavelength_m: {min: 580.0e-9, max: 600.0e-9}
+        center_dx_px: {min: -45, max: 45}
+        center_dy_px: {min: -45, max: 45}
+        visibility: {min: 0.35, max: 0.7}
+        read_noise_e: {min: 8.0, max: 22.0}
+        blur_sigma_px: {min: 1.2, max: 2.0}
+    scientific_red:
+      light: {mode: monochrome}
+      camera:
+        mode: rgb
+        rgb: {sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
+      params:
+        wavelength_m: {min: 620.0e-9, max: 680.0e-9}
+        center_dx_px: {min: -60, max: 60}
+        center_dy_px: {min: -60, max: 60}
+        visibility: {min: 0.25, max: 0.6}
+        read_noise_e: {min: 15.0, max: 32.0}
+        blur_sigma_px: {min: 1.6, max: 2.7}
+    scientific_blue:
+      light: {mode: monochrome}
+      camera:
+        mode: rgb
+        rgb: {sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
+      params:
+        wavelength_m: {min: 405.0e-9, max: 485.0e-9}
+        center_dx_px: {min: -75, max: 75}
+        center_dy_px: {min: -75, max: 75}
+        visibility: {min: 0.08, max: 0.4}
+        read_noise_e: {min: 22.0, max: 42.0}
+        blur_sigma_px: {min: 2.0, max: 3.5}
+    cheap_microscope:
+      light: {mode: white}
+      camera:
+        mode: rgb
+        rgb: {sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
+      params:
+        white_center_wavelength_m: {min: 450.0e-9, max: 650.0e-9}
+        white_fwhm_m: {min: 300.0e-9, max: 300.0e-9}
+        white_num_samples: 31
+        center_dx_px: {min: -85, max: 85}
+        center_dy_px: {min: -85, max: 85}
+        visibility: {min: 0.08, max: 0.3}
+        read_noise_e: {min: 30.0, max: 50.0}
+        blur_sigma_px: {min: 2.5, max: 4.0}
+
+isp:
+  tone_curve: gamma
+  gamma: 2.2
+
+light:
+  mode: monochrome
+
+optics:
+  psf_model: gaussian
+
+camera:
+  mode: rgb
+  sensor: bayer
+  tone_curve: gamma
+
+params:
+  curvature_radius_m: {min: 0.1, max: 1.5}
+  refractive_index: {min: 1.0, max: 1.5}
+  t0_m: {min: 0.0, max: 75.0e-9}
+  phase_offset_rad: {min: 0.0, max: 6.28318}
+  visibility: {min: 0.05, max: 0.6}
+  reflection_coeff: {min: 0.04, max: 0.1}
+  center_dx_px: {min: -150.0, max: 150.0}
+  center_dy_px: {min: -150.0, max: 150.0}
+  tilt_x: {min: -0.001, max: 0.001}
+  tilt_y: {min: -0.001, max: 0.001}
+  gain: {min: 1.0, max: 1.0}
+  read_noise_e: {min: 15.0, max: 70.0}
+  vignetting_strength: {min: 0.0, max: 0.7}
+  blur_sigma_px: {min: 1.2, max: 5.5}
+  photons_per_pixel: {min: 900, max: 2000}
+  dark_offset: {min: 0.0, max: 0.0}
+  saturation_level: {min: 1.0, max: 1.0}
+  isp_auto_exposure: true
+  camera_apply_ccm: false
+
+sampling:
+  method: random

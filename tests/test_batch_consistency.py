@@ -8,7 +8,7 @@ import shutil
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from newton_rings.config_utils import load_yaml
+from newton_rings_torch.config_utils import load_yaml
 from newton_rings_torch.dataset_generator_torch import generate_dataset_once_then_split_torch
 
 

@@ -7,7 +7,7 @@ from ..core.imaging_utils_torch import safe_clip01, make_grid, apply_illuminatio
 from ..core.psf_torch import apply_psf_blur
 from ..bayer_torch import rgb_to_bayer_mosaic, demosaic_bilinear
 from ..noise_model_torch import apply_camera_noise, apply_sensor_physics_dn
-from newton_rings.camera_profiles import build_camera_response, get_camera_rgb_response
+from newton_rings_torch.camera_profiles import build_camera_response, get_camera_rgb_response
 from ..isp_torch import ISPConfig, linear_rgb_to_srgb_uint8
 from ..light_sources_torch import build_spd
 from ..core.spectral_torch import broadband_interference_intensity, broadband_interference_rgb
@@ -130,7 +130,7 @@ class NewtonRingsSimulatorTorch:
              
              # Call Compiled
              I_ideal, _ = self._spectral_rgb(phase_coeff=phase_coeff, wavelengths_m=wl_vec, weights_rgb=w_raw, phi0=phi0, visibility=V, base=base, contrast=contrast, use_coherence_decay=True, decay_model="gaussian", refractive_index=n)
-             I_ideal = safe_clip01(I_ideal)
+             I_ideal = torch.clamp(I_ideal, min=0.0)
              phi = phase_coeff / torch.clamp(wavelength_m.view(-1, 1, 1), min=1e-12) + _view(phi0)
              
         else:
@@ -148,7 +148,7 @@ class NewtonRingsSimulatorTorch:
                  
              # Call Compiled
              I_ideal, _ = self._spectral_mono(phase_coeff=phase_coeff, wavelengths_m=wl_vec, weights=weights, phi0=phi0, visibility=V, base=base, contrast=contrast, use_coherence_decay=True, decay_model="gaussian", refractive_index=n)
-             I_ideal = safe_clip01(I_ideal)
+             I_ideal = torch.clamp(I_ideal, min=0.0)
              phi = phase_coeff / torch.clamp(wavelength_m.view(-1, 1, 1), min=1e-12) + _view(phi0)
 
         I = I_ideal.clone()
@@ -158,7 +158,7 @@ class NewtonRingsSimulatorTorch:
             gy = self._get_param_tensor(params, "illumination_gy", 0.0)
             rad = self._get_param_tensor(params, "illumination_radial", 0.0)
             I = apply_illumination(I, xx=xx, yy=yy, vignetting_strength=vig, gx=gx, gy=gy, radial=rad)
-            I = safe_clip01(I)
+            I = torch.clamp(I, min=0.0)
             
             sigma = self._get_param_tensor(params, "blur_sigma_px", 0.0)
             psf_model = str(params.get("psf_model", "gaussian"))
@@ -166,7 +166,7 @@ class NewtonRingsSimulatorTorch:
             
             # Call Compiled
             I = self._psf(I, sigma_px=sigma, psf_model=psf_model, airy_first_zero_px=airy_r0)
-            I = safe_clip01(I)
+            I = torch.clamp(I, min=0.0)
             
             if bool(self._get_scalar_param(params, "auto_exposure", False)):
                 target = self._get_param_tensor(params, "target_mean", 0.45)
@@ -246,33 +246,64 @@ class NewtonRingsSimulatorTorch:
         base = self._get_param_tensor(params, "intensity_base", 0.0)
         contrast = self._get_param_tensor(params, "intensity_contrast", 1.0)
         
-        light_cfg = params.get("light_cfg", None) or {"mode": str(params.get("light_mode", "narrowband"))}
-        spec_num = int(self._get_scalar_param(params, "spectral_num_samples", self._get_scalar_param(params, "white_num_samples", 21)))
-        wl_scalar = self._get_scalar_param(params, "wavelength_m")
-        wl, w_s, spec_meta = build_spd(cfg=light_cfg, fallback_center_m=wl_scalar, num_samples=spec_num, rng=rng, device=self.device)
+        # DEBUG
+        # print(f"DEBUG_SIM: camera_mode={cam_mode_debug}, light_mode={light_mode_debug}")
+
+        camera_mode = str(params.get("camera_mode", "gray")).lower()
+        light_mode = str(params.get("light_mode", "narrowband")).lower()
         
-        rgb_cfg = params.get("camera_rgb_cfg", None) or {"profile": str(params.get("camera_rgb_profile", "generic_rgb_v1"))}
-        # Ensure we use the resolved profile string, not the list from config
-        rgb_cfg = dict(rgb_cfg)
-        if "camera_rgb_profile" in params:
-            rgb_cfg["profile"] = str(params["camera_rgb_profile"])
+        if camera_mode in ("rgb", "color", "colour"):
+            light_cfg = params.get("light_cfg", None) or {"mode": str(params.get("light_mode", "narrowband"))}
+            spec_num = int(self._get_scalar_param(params, "spectral_num_samples", self._get_scalar_param(params, "white_num_samples", 21)))
+            wl_scalar = self._get_scalar_param(params, "wavelength_m")
+            wl, w_s, spec_meta = build_spd(cfg=light_cfg, fallback_center_m=wl_scalar, num_samples=spec_num, rng=rng, device=self.device)
             
-        if "qe_calibration_mode" not in rgb_cfg:
-            rgb_cfg["qe_calibration_mode"] = str(params.get("qe_calibration_mode", "absolute"))
+            rgb_cfg = params.get("camera_rgb_cfg", None) or {"profile": str(params.get("camera_rgb_profile", "generic_rgb_v1"))}
+            # Ensure we use the resolved profile string, not the list from config
+            rgb_cfg = dict(rgb_cfg)
+            if "camera_rgb_profile" in params:
+                rgb_cfg["profile"] = str(params["camera_rgb_profile"])
+                
+            if "qe_calibration_mode" not in rgb_cfg:
+                rgb_cfg["qe_calibration_mode"] = str(params.get("qe_calibration_mode", "absolute"))
+                
+            key = (rgb_cfg.get("profile", "generic_rgb_v1"), tuple(np.round(wl.cpu().numpy(), 12).tolist()))
+            if key in self._resp_cache:
+                cam_resp, Q = self._resp_cache[key]
+            else:
+                cam_resp = build_camera_response(rgb_cfg=rgb_cfg, wavelengths_m=wl.cpu().numpy())
+                Q = torch.from_numpy(cam_resp.response_rgb).to(self.dtype).to(self.device)
+                self._resp_cache[key] = (cam_resp, Q)
+                
+            w_raw = (Q * w_s.view(1, -1))
             
-        key = (rgb_cfg.get("profile", "generic_rgb_v1"), tuple(np.round(wl.cpu().numpy(), 12).tolist()))
-        if key in self._resp_cache:
-            cam_resp, Q = self._resp_cache[key]
+            # Call Compiled
+            I_linear, _ = self._spectral_rgb(phase_coeff=phase_coeff, wavelengths_m=wl, weights_rgb=w_raw, phi0=phi0, visibility=V, base=base, contrast=contrast, use_coherence_decay=True, decay_model="gaussian", refractive_index=n)
+            I_linear = torch.clamp(I_linear, min=0.0)
+            phi = phase_coeff / torch.clamp(wavelength_m.view(-1, 1, 1), min=1e-12) + _view(phi0)
+            
         else:
-            cam_resp = build_camera_response(rgb_cfg=rgb_cfg, wavelengths_m=wl.cpu().numpy())
-            Q = torch.from_numpy(cam_resp.response_rgb).to(self.dtype).to(self.device)
-            self._resp_cache[key] = (cam_resp, Q)
-            
-        w_raw = (Q * w_s.view(1, -1))
-        
-        # Call Compiled
-        I_linear, _ = self._spectral_rgb(phase_coeff=phase_coeff, wavelengths_m=wl, weights_rgb=w_raw, phi0=phi0, visibility=V, base=base, contrast=contrast, use_coherence_decay=True, decay_model="gaussian", refractive_index=n)
-        I_linear = safe_clip01(I_linear)
+             wl_scalar = self._get_scalar_param(params, "wavelength_m")
+             if light_mode in ("white", "white_spectrum", "broadband"):
+                 center = self._get_scalar_param(params, "white_center_wavelength_m", wl_scalar)
+                 fwhm = self._get_scalar_param(params, "white_fwhm_m", 2.0e-7)
+                 num = int(self._get_scalar_param(params, "white_num_samples", 21))
+                 wl_vec = torch.linspace(center - 3.0 * _fwhm_to_sigma(fwhm), center + 3.0 * _fwhm_to_sigma(fwhm), steps=num, dtype=self.dtype, device=self.device)
+                 weights = torch.exp(-0.5 * ((wl_vec - center) / _fwhm_to_sigma(fwhm)) ** 2)
+             else:
+                 wl_vec = wavelength_m.view(-1) if wavelength_m.ndim > 0 else wavelength_m.view(1)
+                 if wl_vec.numel() > 1: wl_vec = wl_vec[0:1]
+                 weights = torch.tensor([1.0], dtype=self.dtype, device=self.device)
+                 
+             # Call Compiled
+             I_linear, _ = self._spectral_mono(phase_coeff=phase_coeff, wavelengths_m=wl_vec, weights=weights, phi0=phi0, visibility=V, base=base, contrast=contrast, use_coherence_decay=True, decay_model="gaussian", refractive_index=n)
+             I_linear = torch.clamp(I_linear, min=0.0)
+             phi = phase_coeff / torch.clamp(wavelength_m.view(-1, 1, 1), min=1e-12) + _view(phi0)
+             
+             # Dummy spec_meta for mono
+             spec_meta = {"mode": light_mode}
+             cam_resp = type('obj', (object,), {'profile_id': 'mono', 'source': 'none', 'sha256': 'none'})
+             rgb_cfg = {} # Dummy
         
         if layer.upper() in ("L1", "L2"):
             vig = self._get_param_tensor(params, "vignetting_strength", 0.0)
@@ -280,7 +311,7 @@ class NewtonRingsSimulatorTorch:
             gy = self._get_param_tensor(params, "illumination_gy", 0.0)
             rad = self._get_param_tensor(params, "illumination_radial", 0.0)
             I_linear = apply_illumination(I_linear, xx=xx, yy=yy, vignetting_strength=vig, gx=gx, gy=gy, radial=rad)
-            I_linear = safe_clip01(I_linear)
+            I_linear = torch.clamp(I_linear, min=0.0)
             
             sigma = self._get_param_tensor(params, "blur_sigma_px", 0.0)
             psf_model = str(params.get("psf_model", "gaussian"))
@@ -288,7 +319,7 @@ class NewtonRingsSimulatorTorch:
             
             # Call Compiled
             I_linear = self._psf(I_linear, sigma_px=sigma, psf_model=psf_model, airy_first_zero_px=airy_r0)
-            I_linear = safe_clip01(I_linear)
+            I_linear = torch.clamp(I_linear, min=0.0)
             
             if bool(self._get_scalar_param(params, "auto_exposure", False)):
                 target = self._get_param_tensor(params, "target_mean", 0.45)
@@ -317,16 +348,18 @@ class NewtonRingsSimulatorTorch:
             bl = self._get_param_tensor(params, "black_level_dn", bl_s)
             gain_e = self._get_param_tensor(params, "gain_e_per_dn", gain_s)
             fw = self._get_param_tensor(params, "full_well_e", fw_s)
-            raw_pack = bool(self._get_scalar_param(params, "raw_pack_16bit", True))
             
-            if sensor in ("bayer", "cfa"):
+            if I_linear.ndim == 4 and sensor in ("bayer", "cfa"):
                 mosaic = rgb_to_bayer_mosaic(I_linear, pattern=pattern)
                 ppp = self._get_param_tensor(params, "photons_per_pixel", 1000.0)
                 rne = self._get_param_tensor(params, "read_noise_e", 0.0)
                 dko = self._get_param_tensor(params, "dark_offset", 0.0)
                 sat = self._get_param_tensor(params, "saturation_level", 1.0)
                 dn_q = apply_sensor_physics_dn(mosaic, rng=rng, exposure_e_at_1=ppp, read_noise_e=rne, dark_offset_frac=dko, full_well_e=fw, saturation_level=sat, gain_e_per_dn=gain_e, black_level_dn=bl, adc_bit_depth=adc_bits)
+                
+                # Raw output logic (kept same)
                 if "raw" in tracks:
+                    raw_pack = bool(self._get_scalar_param(params, "raw_pack_16bit", True))
                     shift = int(max(0, 16 - int(adc_bits_s)))
                     raw_uint = dn_q.to(torch.uint16)
                     if raw_pack and shift > 0:
@@ -339,6 +372,8 @@ class NewtonRingsSimulatorTorch:
                     outputs["_meta"]["raw_full_well_e"] = fw_s
                     outputs["_meta"]["raw_pack_16bit"] = raw_pack
                     outputs["_meta"]["raw_pack_shift"] = shift
+                
+                # Convert back to linear electrons for demosaic (Standard pipeline)
                 dn_lin = dn_q.to(torch.float64) - _bcast(dn_q, bl)
                 dn_lin = torch.clamp(dn_lin, 0.0, float((2 ** adc_bits_s) - 1))
                 e_lin = dn_lin * _bcast(dn_lin, gain_e)
@@ -349,18 +384,112 @@ class NewtonRingsSimulatorTorch:
                 # Call Compiled
                 rgb_lin = self._demosaic(mosaic01, pattern=pattern)
             else:
-                ppp = self._get_param_tensor(params, "photons_per_pixel_rgb", 1000.0)
-                rne = self._get_param_tensor(params, "read_noise_e_rgb", 0.0)
-                dko = self._get_param_tensor(params, "dark_offset_rgb", 0.0)
-                sat = self._get_param_tensor(params, "saturation_level_rgb", 1.0)
-                rgb_lin = apply_camera_noise(I_linear, rng=rng, photons_per_pixel=ppp, read_noise_e=rne, dark_offset=dko, saturation_level=sat)
+                # Unified Physics for Non-Bayer (sCMOS/Gray/RGB)
+                # Use the same apply_sensor_physics_dn to ensure gain/offset are applied correctly
+                ppp = self._get_param_tensor(params, "photons_per_pixel_rgb", params.get("photons_per_pixel", 1000.0))
+                rne = self._get_param_tensor(params, "read_noise_e_rgb", params.get("read_noise_e", 0.0))
+                dko = self._get_param_tensor(params, "dark_offset_rgb", params.get("dark_offset", 0.0))
+                sat = self._get_param_tensor(params, "saturation_level_rgb", params.get("saturation_level", 1.0))
+                
+                dn_q = apply_sensor_physics_dn(I_linear, rng=rng, exposure_e_at_1=ppp, read_noise_e=rne, dark_offset_frac=dko, full_well_e=fw, saturation_level=sat, gain_e_per_dn=gain_e, black_level_dn=bl, adc_bit_depth=adc_bits)
+                
+                # Normalize DN to [0, 1] for ISP/Gamma
+                # Max DN is 2^bits - 1
+                max_dn = float((2 ** adc_bits_s) - 1)
+                
+                # We normalize by max_dn (mapping full range to 0-1)
+                # Note: Black level is part of the signal now.
+                # If we want "linear light" for ISP, we should subtract black level.
+                # But to_uint typically expects 0-1 intensity.
+                # Let's subtract black level to be clean.
+                dn_lin = dn_q.to(torch.float64) - _bcast(dn_q, bl)
+                dn_lin = torch.clamp(dn_lin, 0.0, max_dn)
+                # Normalize to 0-1 relative to Full Well (or just Max DN?)
+                # Usually ISP expects 0-1 where 1 is clipping.
+                # Since we simulated Full Well saturation, Max DN corresponds to Full Well.
+                # So dividing by Max DN is correct.
+                # However, dn_q is integer.
+                rgb_lin = dn_lin / max_dn
+                
+                # --- Auto-Exposure / Digital Gain (New) ---
+                # Real cameras don't just output raw divided by max_dn.
+                # They apply digital gain to make the image look bright.
+                # We target 98th percentile to map to 0.9 (keep some headroom).
+                # But we must respect "saturation" (1.0).
+                
+                # Calculate percentile for auto-exposure
+                # This is "Digital Gain" in ISP.
+                # We compute it per image in batch? Yes.
+                # But quantile on GPU for batch is tricky.
+                # Use max or mean + std?
+                # Simple AE: Map max (98%) to 0.9.
+                
+                if bool(self._get_scalar_param(params, "isp_auto_exposure", True)):
+                    # Compute 98th percentile per image
+                    # Reshape to (B, -1)
+                    if rgb_lin.ndim == 4:
+                        flat = rgb_lin.view(rgb_lin.shape[0], -1)
+                        # kthvalue is slow? Use max or mean * k?
+                        # Use max for safety against clipping, or mean * 5?
+                        # Let's use quantile 0.98 approximation: sort?
+                        # Sorting is expensive.
+                        # Fast approximation: max.
+                        # Or just use mean * 4 (assuming sparse rings).
+                        # Let's use max for now to be safe against saturation.
+                        p98 = torch.amax(flat, dim=1).view(-1, 1, 1, 1)
+                    elif rgb_lin.ndim == 3:
+                        p98 = torch.max(rgb_lin)
+                    else:
+                        p98 = torch.max(rgb_lin)
+                        
+                    target_level = 0.9
+                    # Prevent div by zero
+                    p98 = torch.clamp(p98, min=1e-6)
+                    ae_gain = target_level / p98
+                    
+                    # Clamp gain to reasonable limits (e.g. 1.0 to 64.0)
+                    ae_gain = torch.clamp(ae_gain, 1.0, 64.0)
+                    
+                    rgb_lin = rgb_lin * ae_gain
+                    rgb_lin = safe_clip01(rgb_lin)
+                
+                # Raw output logic for non-Bayer
+                if "raw" in tracks:
+                    raw_pack = bool(self._get_scalar_param(params, "raw_pack_16bit", True))
+                    shift = int(max(0, 16 - int(adc_bits_s)))
+                    raw_uint = dn_q.to(torch.uint16)
+                    if raw_pack and shift > 0:
+                        raw_uint = (raw_uint.to(torch.int32) << shift).to(torch.uint16)
+                    outputs["raw"] = raw_uint
+                    outputs.setdefault("_meta", {})
+                    outputs["_meta"]["raw_adc_bit_depth"] = adc_bits_s
+                    outputs["_meta"]["raw_black_level_dn"] = bl_s
+                    outputs["_meta"]["raw_gain_e_per_dn"] = gain_s
+                    outputs["_meta"]["raw_full_well_e"] = fw_s
+                    outputs["_meta"]["raw_pack_16bit"] = raw_pack
+                    outputs["_meta"]["raw_pack_shift"] = shift
                 
             if "srgb" in tracks:
                 isp_cfg = params.get("isp_cfg", {}) or {}
                 isp = ISPConfig(enable=bool(isp_cfg.get("enable", True)), tone_curve=str(isp_cfg.get("tone_curve", "gamma")), gamma=float(isp_cfg.get("gamma", 2.2)), sharpen_sigma_px=float(isp_cfg.get("sharpen_sigma_px", 0.0)), sharpen_amount=float(isp_cfg.get("sharpen_amount", 0.0)), jpeg_roundtrip=bool(isp_cfg.get("jpeg_roundtrip", False)), jpeg_quality=int(isp_cfg.get("jpeg_quality", 95)))
                 wb_rgb = self._get_param_tensor(params, "camera_wb_rgb", [1.0, 1.0, 1.0])
-                ccm = self._get_param_tensor(params, "camera_ccm", torch.eye(3))
-                srgb_uint8 = linear_rgb_to_srgb_uint8(rgb01_linear=safe_clip01(rgb_lin), wb_rgb=wb_rgb, apply_wb=bool(self._get_scalar_param(params, "camera_apply_wb", True)), ccm=ccm, apply_ccm=bool(self._get_scalar_param(params, "camera_apply_ccm", False)), isp=isp)
+                ccm_val = params.get("isp_ccm", None)
+                if ccm_val is None:
+                    ccm = self._get_param_tensor(params, "camera_ccm", torch.eye(3))
+                else:
+                    ccm = torch.as_tensor(ccm_val, dtype=self.dtype, device=self.device)
+                
+                # DEBUG CCM
+                # if "white" in light_mode:
+                #    print(f"DEBUG: Applying CCM: {ccm}")
+                
+                if rgb_lin.ndim == 3:
+                    rgb_lin_3c = rgb_lin.unsqueeze(-1).expand(-1, -1, -1, 3)
+                else:
+                    rgb_lin_3c = rgb_lin
+                
+                srgb_uint8 = linear_rgb_to_srgb_uint8(rgb01_linear=safe_clip01(rgb_lin_3c), wb_rgb=wb_rgb, apply_wb=bool(self._get_scalar_param(params, "camera_apply_wb", True)), ccm=ccm, apply_ccm=bool(self._get_scalar_param(params, "camera_apply_ccm", False)), isp=isp)
+                
                 outputs["srgb"] = srgb_uint8
 
         maps = {}

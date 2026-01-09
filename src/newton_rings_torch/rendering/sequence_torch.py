@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Tuple
 import torch
 
 from ..core.simulator_torch import NewtonRingsSimulatorTorch
-from newton_rings.io_utils import save_png_uint
+from newton_rings_torch.io_utils import save_png_uint
 
 
 def render_sequence_torch(sim: NewtonRingsSimulatorTorch, sim_params: Dict[str, Any], task: Dict[str, Any], sample_seed: int, split: str, i: int, layer: str, tracks: Tuple[str, ...], out_dir: Path, rng: torch.Generator) -> Dict[str, Any]:

@@ -10,10 +10,10 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from newton_rings.config_utils import dataset_tracks, effective_camera_cfg, effective_light_cfg, effective_optics_cfg, effective_params_cfg, merge_cfg
-from newton_rings.io_utils import append_jsonl, ensure_dir
+from newton_rings_torch.config_utils import dataset_tracks, effective_camera_cfg, effective_light_cfg, effective_optics_cfg, effective_params_cfg, merge_cfg
+from newton_rings_torch.io_utils import append_jsonl, ensure_dir
 from .rendering.single_sample_torch import save_results_torch, build_sample_params_torch, NewtonRingsSimulatorTorch, ImageSpec
-from newton_rings.sampling import sample_params
+from newton_rings_torch.sampling import sample_params
 
 
 def generate_dataset_once_then_split_torch(cfg: Dict[str, Any], out_dir: Path, device: str = "cpu", dtype: str = "float32", micro_batch: int = 1, compile: bool = False) -> None:
@@ -77,8 +77,6 @@ def generate_dataset_once_then_split_torch(cfg: Dict[str, Any], out_dir: Path, d
         p = out_dir / "labels" / label_file
         if p.exists(): p.unlink()
         domain_name, split_type = split_name.split("/", 1)
-        if "raw" in tracks: ensure_dir(out_dir / "images_raw" / domain_name / split_type)
-        if "srgb" in tracks: ensure_dir(out_dir / "images_srgb" / domain_name / split_type)
         if save_maps: ensure_dir(out_dir / "maps" / domain_name / split_type)
 
     sampling_method = str(cfg["sampling"].get("method", "sobol"))
@@ -206,6 +204,24 @@ def generate_domain_split_torch_batched(
             sample_rng = np.random.default_rng(batch_seeds[idx])
             
             p, f = build_sample_params_torch(flat_sample, meta, cfg, params_cfg, image_spec, policy, sample_rng, split_name)
+            
+            # Inject CCM and AE params from config if present
+            # build_sample_params_torch only processes sampled params
+            # We need to manually propagate the fixed list/bool params from cfg
+            
+            # Merge logic: cfg -> domain_cfg -> params -> p
+            # domain_cfg is passed as 'cfg' to this function (it is domain_cfg_merged)
+            
+            # Check for isp_ccm in cfg['params'] or top level?
+            # merge_cfg_for_domain merges into keys.
+            # In yaml: params: isp_ccm: ...
+            # So it should be in cfg['params']['isp_ccm']
+            
+            if "params" in cfg:
+                for key in ["isp_ccm", "isp_auto_exposure", "camera_apply_ccm"]:
+                    if key in cfg["params"]:
+                        p[key] = cfg["params"][key]
+            
             batch_params_list.append(p)
             
         # 2. Collate params into Batched Dict of Tensors

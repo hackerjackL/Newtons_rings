@@ -1,0 +1,1 @@
+from pinn_framework import run_pinn_baseline; import argparse; parser = argparse.ArgumentParser(); parser.add_argument("--root", required=True); parser.add_argument("--epochs", type=int, default=20); parser.add_argument("--mode", default="rgb"); args = parser.parse_args(); run_pinn_baseline(args.root, "standard", epochs=args.epochs, mode=args.mode)

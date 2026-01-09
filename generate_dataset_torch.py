@@ -11,9 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from newton_rings.config_utils import dataset_tracks, load_yaml
+from newton_rings_torch.config_utils import dataset_tracks, load_yaml
 from newton_rings_torch.dataset_generator_torch import generate_dataset_once_then_split_torch
-from newton_rings.io_utils import dump_yaml, ensure_dir
+from newton_rings_torch.io_utils import dump_yaml, ensure_dir
 
 
 def main() -> None:
@@ -42,6 +42,18 @@ def main() -> None:
         ds["num_val"] = int(args.num_val)
     if args.num_test is not None:
         ds["num_test"] = int(args.num_test)
+    
+    # Propagate overrides to all domains if present
+    domains = ds.get("domains", None)
+    if isinstance(domains, dict) and domains:
+        for domain_name, domain_cfg in domains.items():
+            if not isinstance(domain_cfg, dict): continue
+            if args.num_train is not None:
+                domain_cfg["train"] = int(args.num_train)
+            if args.num_val is not None:
+                domain_cfg["val"] = int(args.num_val)
+            if args.num_test is not None:
+                domain_cfg["test"] = int(args.num_test)
     ensure_dir(out_dir / "labels")
     generate_dataset_once_then_split_torch(cfg, out_dir, device=args.device, dtype=args.dtype, micro_batch=int(args.micro_batch), compile=args.compile)
     tracks = list(dataset_tracks(cfg))

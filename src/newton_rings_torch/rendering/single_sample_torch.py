@@ -3,15 +3,15 @@ from typing import Any, Dict, Tuple
 import torch
 import numpy as np
 
-from newton_rings.config_utils import unflatten
+from newton_rings_torch.config_utils import unflatten
 from ..core.simulator_torch import ImageSpec, NewtonRingsSimulatorTorch
-from newton_rings.io_utils import ensure_dir, save_png_uint, append_jsonl
-from newton_rings.label_builder import domains_from_sim_params, obs_meta_from_sim_params
-from newton_rings.rendering.params_builder import build_sample_params
+from newton_rings_torch.io_utils import ensure_dir, save_png_uint, append_jsonl
+from newton_rings_torch.label_builder import domains_from_sim_params, obs_meta_from_sim_params
+from newton_rings_torch.rendering.params_builder import build_sample_params
 from .sequence_torch import render_sequence_torch
-from newton_rings.ring_radii import coherence_magnitude_by_order, compute_ring_radii_px, compute_ring_radii_px_axes
-from newton_rings.measurability import summarize_fringe_measurability
-from newton_rings.rendering.constraints import enforce_constraints
+from newton_rings_torch.ring_radii import coherence_magnitude_by_order, compute_ring_radii_px, compute_ring_radii_px_axes
+from newton_rings_torch.measurability import summarize_fringe_measurability
+from newton_rings_torch.rendering.constraints import enforce_constraints
 
 
 def render_one_sample_torch(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -189,19 +189,27 @@ def save_results_torch(task: Dict[str, Any]) -> None:
         save_split_path = f"{domain_name}/{split_type}"
     else:
         save_split_path = split
+    
+    # --- DeepMind Style Data Organization ---
+    # Separate RGB and Gray domains for better engineering usability
+    cam_mode_raw = str(task["sim_params"].get("camera_mode", "gray")).lower()
+    if cam_mode_raw in ("rgb", "color", "colour"):
+        collection_root = "rgb_collection"
+    else:
+        collection_root = "gray_collection"
         
     # Process outputs
     images_out = {}
     
     if "raw" in outs:
-        rel_raw = Path("images_raw") / save_split_path / f"{i:06d}.png"
-        ensure_dir(out_dir / "images_raw" / save_split_path)
+        rel_raw = Path(collection_root) / "raw" / save_split_path / f"{i:06d}.png"
+        ensure_dir(out_dir / rel_raw.parent)
         save_png_uint(outs["raw"].numpy(), out_dir / rel_raw)
         images_out["raw"] = str(rel_raw).replace("\\", "/")
         
     if "srgb" in outs:
-        rel_srgb = Path("images_srgb") / save_split_path / f"{i:06d}.png"
-        ensure_dir(out_dir / "images_srgb" / save_split_path)
+        rel_srgb = Path(collection_root) / "srgb" / save_split_path / f"{i:06d}.png"
+        ensure_dir(out_dir / rel_srgb.parent)
         save_png_uint(outs["srgb"].numpy(), out_dir / rel_srgb)
         images_out["srgb"] = str(rel_srgb).replace("\\", "/")
         
