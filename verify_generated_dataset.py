@@ -97,4 +97,8 @@ def verify_dataset(root_dir):
         print("[Warning] No center offset parameters found in sim_params.")
 
 if __name__ == "__main__":
-    verify_dataset("out/vis512_final_benchmark")
+    import argparse
+    parser = argparse.ArgumentParser(description="Verify dataset integrity")
+    parser.add_argument("--dataset_dir", default="out/vis512_final_benchmark", help="Path to the dataset directory")
+    args = parser.parse_args()
+    verify_dataset(args.dataset_dir)
