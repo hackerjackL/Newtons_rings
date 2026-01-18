@@ -87,7 +87,13 @@ def generate_dataset_once_then_split_torch(cfg: Dict[str, Any], out_dir: Path, d
     simulator = NewtonRingsSimulatorTorch(image=sim_spec, device=device, dtype=sim_dtype, compile=compile)
     
     # IO Thread Pool
-    io_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    # We limit max_workers to avoid too many open files/threads.
+    # We will also implement backpressure in the loop.
+    max_io_workers = 4
+    io_executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_io_workers)
+
+    # Config Validation (Strict Mode)
+    _validate_config_keys(cfg)
 
     for domain_name, domain_cfg in domain_configs.items():
         domain_policy = domain_cfg["policy"]
@@ -173,6 +179,11 @@ def generate_domain_split_torch_batched(
     # Batch Processing
     # We iterate in chunks of micro_batch
     batch_size = max(1, micro_batch)
+    
+    # Max pending IO tasks for backpressure
+    max_pending_tasks = max(16, 4 * 4) # Hardcoded 4 workers assumed if not passed
+    # Actually we can get worker count from executor if accessible, or pass it in.
+    # To keep signature clean, let's just use a reasonable default.
     
     futures = []
     
@@ -318,8 +329,23 @@ def generate_domain_split_torch_batched(
                 "constraints": cfg.get("constraints", {})
             }
             
+            # Backpressure: Check if too many IO tasks are pending
+            # If so, wait for some to finish to prevent OOM.
+            while len(futures) > max_pending_tasks:
+                 # Wait for at least one
+                 done, _ = concurrent.futures.wait(futures, return_when=concurrent.futures.FIRST_COMPLETED)
+                 for f in done:
+                     f.result() # Propagate exceptions
+                     futures.remove(f)
+            
             # Submit to thread pool
-            futures.append(io_executor.submit(save_results_torch, save_task))
+            def _save_safe(t):
+                try:
+                    save_results_torch(t)
+                except Exception as e:
+                    print(f"[Error] IO failed for sample {t['split']}/{t['local_index']} (seed={t['seed']}): {e}")
+                    raise e
+            futures.append(io_executor.submit(_save_safe, save_task))
             
             # Clean up finished futures to prevent memory buildup
             done_futures = [f for f in futures if f.done()]
@@ -330,3 +356,32 @@ def generate_domain_split_torch_batched(
     # Wait for remaining
     for f in concurrent.futures.as_completed(futures):
         f.result()
+
+
+def _validate_config_keys(cfg: Dict[str, Any]) -> None:
+    """
+    Validate top-level and critical second-level keys in config to catch typos.
+    """
+    ALLOWED_TOP = {"image", "dataset", "sampling", "light", "camera", "optics", "params", "constraints", "seed"}
+    ALLOWED_IMAGE = {"width", "height", "pixel_size_m", "bit_depth", "gamma"}
+    ALLOWED_DATASET = {"num_train", "num_val", "num_test", "named_splits", "domains", "save_layer", "save_gt_maps", "tracks", "domain_overrides"}
+    
+    # Check top level
+    unknown_top = set(cfg.keys()) - ALLOWED_TOP
+    if unknown_top:
+        print(f"[Warning] Unknown top-level config keys found: {unknown_top}. Typo?")
+        # Strict mode: raise error? For now, warning is safer unless we are sure allowed list is complete.
+        # But user asked for robustness. Let's error on critical sections.
+        
+    # Check image section
+    if "image" in cfg:
+        unknown_img = set(cfg["image"].keys()) - ALLOWED_IMAGE
+        if unknown_img:
+            raise ValueError(f"Unknown keys in 'image' config: {unknown_img}. Allowed: {ALLOWED_IMAGE}")
+            
+    # Check dataset section
+    if "dataset" in cfg:
+        unknown_ds = set(cfg["dataset"].keys()) - ALLOWED_DATASET
+        if unknown_ds:
+             # Just warn here because dataset config evolves often
+             print(f"[Warning] Unknown keys in 'dataset' config: {unknown_ds}")

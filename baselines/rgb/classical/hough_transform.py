@@ -28,6 +28,25 @@ def process_single_image(args):
     if not isinstance(img, np.ndarray):
         img = np.array(img)
         
+    h, w = img.shape[:2]
+    
+    # Dynamic center detection if not provided (or default 256.0 is suspect)
+    # We trust the passed center_x/y if it's reasonable, but if it's exactly 256.0 and image is not 512x512, we adjust.
+    if center_x == 256.0 and w != 512:
+        center_x = w / 2.0
+    if center_y == 256.0 and h != 512:
+        center_y = h / 2.0
+        
+    # Dynamic Hough Parameters based on image size
+    # Base scale relative to 512px
+    scale = min(h, w) / 512.0
+    dp = 1.2
+    min_dist = int(30 * scale)
+    param1 = 50
+    param2 = 30
+    min_radius = int(20 * scale)
+    max_radius = int(min(h, w) / 2 * 0.95) # Max radius slightly less than half image size
+
     if img.ndim == 3:
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
     else:
@@ -39,25 +58,30 @@ def process_single_image(args):
         gray = clahe.apply(gray)
         
         # Blur to reduce noise
-        gray_blur = cv2.GaussianBlur(gray, (7, 7), 1.5)
+        # Kernel size must be odd
+        k_size = int(7 * scale)
+        if k_size % 2 == 0: k_size += 1
+        gray_blur = cv2.GaussianBlur(gray, (k_size, k_size), 1.5)
         
         # Detect circles
         circles = cv2.HoughCircles(
             gray_blur, 
             cv2.HOUGH_GRADIENT, 
-            dp=1.2, 
-            minDist=30,
-            param1=50,
-            param2=30,
-            minRadius=20,
-            maxRadius=250
+            dp=dp, 
+            minDist=min_dist,
+            param1=param1,
+            param2=param2,
+            minRadius=min_radius,
+            maxRadius=max_radius
         )
         
         if circles is not None:
             circles = circles[0, :]
             # Filter circles that are close to the expected center
+            # Tolerance scaled by image size
+            tol = 50 * scale
             dist_to_center = np.sqrt((circles[:, 0] - center_x)**2 + (circles[:, 1] - center_y)**2)
-            valid_mask = dist_to_center < 50 # Within 50 pixels of center
+            valid_mask = dist_to_center < tol 
             
             if np.any(valid_mask):
                 valid_circles = circles[valid_mask]
@@ -74,14 +98,14 @@ def process_single_image(args):
                     for start_m in [1, 2, 3, 4, 5]:
                         m_indices = np.arange(start_m, start_m + len(r2)).reshape(-1, 1)
                         try:
-                            ransac = RANSACRegressor(residual_threshold=(20*pixel_size)**2)
+                            ransac = RANSACRegressor(residual_threshold=(20*pixel_size*scale)**2)
                             ransac.fit(m_indices, r2)
                             score = ransac.score(m_indices, r2)
                             if score > best_r2_score:
                                 best_r2_score = score
                                 slope = ransac.estimator_.coef_[0]
                                 best_R = (slope * n_index) / wavelength
-                        except:
+                        except Exception:
                             continue
                     
                     if not np.isnan(best_R):
@@ -90,15 +114,17 @@ def process_single_image(args):
                 # Fallback to diff method if RANSAC fails
                 if len(r2) >= 2:
                     dr2 = np.diff(r2)
-                    valid_dr2 = dr2[dr2 > (10 * pixel_size)**2] 
+                    valid_dr2 = dr2[dr2 > (10 * pixel_size * scale)**2] 
                     if len(valid_dr2) > 0:
                         slope = np.median(valid_dr2)
                         return float((slope * n_index) / wavelength)
                 
                 return np.nan
             
-    except Exception:
-        pass
+    except cv2.error as e:
+        print(f"[Error] OpenCV error in Hough: {e}")
+    except Exception as e:
+        print(f"[Error] Unexpected error in process_single_image: {e}")
         
     return np.nan
 

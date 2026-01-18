@@ -53,7 +53,7 @@ class NewtonRingsDataset(Dataset):
             # Actually, the JSONL 'image' field has the relative path like "rgb_collection/srgb/..." or "gray_collection/srgb/..."
             
             with open(lf, 'r') as f:
-                for line in f:
+                for i, line in enumerate(f, 1):
                     try:
                         item = json.loads(line)
                         rel_path = item['image']
@@ -102,6 +102,7 @@ class NewtonRingsDataset(Dataset):
                         
                         self.samples.append((full_path, target, meta))
                     except Exception as e:
+                        print(f"[Error] Failed to load sample at {lf}:{i}: {e}")
                         continue
 
     def __len__(self):

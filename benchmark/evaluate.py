@@ -22,14 +22,20 @@ from typing import Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 
+import sys
+
 def _iter_jsonl(path: Path) -> Iterable[Dict]:
     """Iterate over lines in a JSONL file, yielding parsed JSON objects."""
     with path.open("r", encoding="utf-8") as f:
-        for line in f:
+        for i, line in enumerate(f, 1):
             line = line.strip()
             if not line:
                 continue
-            yield json.loads(line)
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError as e:
+                print(f"[Warning] Skipping malformed JSON line in {path}:{i} - {e}")
+                continue
 
 
 def _get_nested(d: Dict, keys: Tuple[str, ...], default: str = "unknown") -> str:
@@ -143,32 +149,32 @@ def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path]
                 meas_bin = str(mm.get("bin"))
 
         gt = GroundTruth(
-            split=str(obj["split"]),
+            split=sys.intern(str(obj["split"])),
             index=int(obj["index"]),
             R_m=float(sp["curvature_radius_m"]),
             x0_px=float(x0),
             y0_px=float(y0),
-            light_mode=str(sp.get("light_mode", "unknown")),
-            light_spectrum_id=spectrum_id,
-            camera_mode=str(sp.get("camera_mode", "gray")),
-            camera_profile=str(sp.get("camera_rgb_profile", "none")),
-            camera_sensor=str(sp.get("camera_sensor", "none")),
-            camera_cfa_pattern=str(sp.get("camera_cfa_pattern", "none")),
-            policy=str(obj.get("policy", "unknown")),
+            light_mode=sys.intern(str(sp.get("light_mode", "unknown"))),
+            light_spectrum_id=sys.intern(spectrum_id),
+            camera_mode=sys.intern(str(sp.get("camera_mode", "gray"))),
+            camera_profile=sys.intern(str(sp.get("camera_rgb_profile", "none"))),
+            camera_sensor=sys.intern(str(sp.get("camera_sensor", "none"))),
+            camera_cfa_pattern=sys.intern(str(sp.get("camera_cfa_pattern", "none"))),
+            policy=sys.intern(str(obj.get("policy", "unknown"))),
             gt_ring_radii_px=gt_radii,
             gt_fringe_radii_px=gt_fringe,
-            view_protocol=view_protocol,
-            view_track=view_track,
+            view_protocol=sys.intern(view_protocol),
+            view_track=sys.intern(view_track),
             domains=domains,
-            domain_light_family=dom_light_family,
-            domain_light_shape=dom_light_shape,
-            domain_light_bandwidth_bin=dom_light_bw,
-            domain_cam_profile=dom_cam_prof,
-            domain_optics_psf_model=dom_optics,
-            domain_isp_tone_curve=dom_isp,
-            domain_sensor_instance=dom_sensor_inst,
-            domain_track=dom_track,
-            measurability_bin=meas_bin,
+            domain_light_family=sys.intern(dom_light_family),
+            domain_light_shape=sys.intern(dom_light_shape),
+            domain_light_bandwidth_bin=sys.intern(dom_light_bw),
+            domain_cam_profile=sys.intern(dom_cam_prof),
+            domain_optics_psf_model=sys.intern(dom_optics),
+            domain_isp_tone_curve=sys.intern(dom_isp),
+            domain_sensor_instance=sys.intern(dom_sensor_inst),
+            domain_track=sys.intern(dom_track),
+            measurability_bin=sys.intern(meas_bin),
         )
         result[gt.index] = gt
     

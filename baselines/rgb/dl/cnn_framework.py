@@ -19,7 +19,7 @@ from benchmark.plotting import plot_scatter, plot_residuals
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
-def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3, pretrained=True, mode="rgb", use_physics=True):
+def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3, pretrained=True, mode="rgb", use_physics=True, input_size=448, target_range=(0.2, 1.0)):
     exp_name = f"{model_name}_{mode}_pt{int(pretrained)}_phy{int(use_physics)}"
     status = "Physics-Informed" if use_physics else "Pure Image"
     print(f"=== Running DL Baseline ({status}): {exp_name} ===")
@@ -27,10 +27,10 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
     logger = BenchmarkLogger(
         project_root=os.path.join(os.path.dirname(__file__), "../../../"),
         name=exp_name,
-        config={"model": model_name, "epochs": epochs, "lr": lr, "mode": mode, "physics": use_physics}
+        config={"model": model_name, "epochs": epochs, "lr": lr, "mode": mode, "physics": use_physics, "input_size": input_size}
     )
     
-    transform = get_default_transforms(mode=mode, size=448)
+    transform = get_default_transforms(mode=mode, size=input_size)
     train_ds = NewtonRingsDataset(dataset_root, split="train", mode=mode, transform=transform)
     val_ds = NewtonRingsDataset(dataset_root, split="val", mode=mode, transform=transform)
     test_ds = NewtonRingsDataset(dataset_root, split="test", mode=mode, transform=transform)
@@ -41,7 +41,22 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=4)
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=4)
     
-    in_channels = 3 # Always use 3 for consistency with pre-trained models
+    # Determine input channels dynamically
+    in_channels = 3
+    if mode in ["gray", "linear_gray"]:
+        in_channels = 1
+    elif mode == "raw":
+        # RAW might be 1 or 3 depending on transform
+        # Assuming get_default_transforms handles it, but typically raw is 1 channel unless demosaiced.
+        # But our transform currently repeats it to 3. Let's keep it 3 for now if using pretrained models.
+        # If training from scratch, 1 is better.
+        if not pretrained:
+             # Check a sample
+             dummy, _, _ = train_ds[0]
+             in_channels = dummy.shape[0]
+        else:
+             in_channels = 3 # Pretrained models expect 3
+
     model = create_model(model_name, pretrained, in_channels=in_channels, use_physics=use_physics).to(DEVICE)
     
     # Use AdamW for Transformers, Adam for others
@@ -56,14 +71,18 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
     best_loss = float('inf')
     best_path = os.path.join(logger.get_save_dir(), "best.pth")
     
+    # Configurable Denormalization
+    t_min, t_max = target_range
+    
     def denormalize(x):
-        return x * (1.0 - 0.2) + 0.2
+        return x * (t_max - t_min) + t_min
 
     def get_physics_vec(meta, h=448, w=448):
         # Normalize wavelength (approx 400nm to 700nm)
-        wave = (meta['wavelength'] - 400e-9) / (300e-9)
-        # n_index is usually 1.0 to 1.5
-        n_idx = (meta['n_index'] - 1.0) / 0.5
+        # We use a wider range for safety
+        wave = (meta['wavelength'] - 300e-9) / (500e-9)
+        # n_index is usually 1.0 to 1.8
+        n_idx = (meta['n_index'] - 1.0) / 0.8
         
         # Create a [B, 2, H, W] map
         batch_size = wave.size(0)

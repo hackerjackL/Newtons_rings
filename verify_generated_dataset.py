@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import yaml
+from PIL import Image
+from tqdm import tqdm
 
 def verify_dataset(root_dir):
     print(f"Starting verification for: {root_dir}")
@@ -28,35 +30,58 @@ def verify_dataset(root_dir):
     label_dir = root / "labels"
     total_found_samples = 0
     missing_images = []
+    corrupt_images = []
     offset_samples = []
     
-    for label_file in label_dir.glob("*.jsonl"):
+    # Try to determine image size from the first valid sample
+    image_size = None
+    
+    label_files = list(label_dir.glob("*.jsonl"))
+    
+    for label_file in label_files:
         print(f"Checking label file: {label_file.name}")
         count = 0
+        
+        # Count lines first for tqdm
         with open(label_file, 'r', encoding='utf-8') as f:
-            for line in f:
+            lines = f.readlines()
+            
+        for line in tqdm(lines, desc=f"Verifying {label_file.name}", ncols=100):
+            try:
                 item = json.loads(line)
-                count += 1
-                total_found_samples += 1
+            except json.JSONDecodeError:
+                print(f"[Error] Malformed JSON line in {label_file.name}")
+                continue
                 
-                # Check image existence
-                img_rel = item.get('image')
-                if img_rel:
-                    img_path = root / img_rel
-                    if not img_path.exists():
-                        missing_images.append(str(img_rel))
-                
-                # Check center offset params
-                sim_params = item.get('sim_params', {})
-                dx = sim_params.get('center_dx_px')
-                dy = sim_params.get('center_dy_px')
-                
-                if dx is not None and dy is not None:
-                    offset_samples.append((dx, dy))
+            count += 1
+            total_found_samples += 1
+            
+            # Check image existence and content
+            img_rel = item.get('image')
+            if img_rel:
+                img_path = root / img_rel
+                if not img_path.exists():
+                    missing_images.append(str(img_rel))
+                else:
+                    # Verify image content (header check)
+                    try:
+                        with Image.open(img_path) as img:
+                            img.verify()
+                            if image_size is None:
+                                image_size = img.size
+                    except Exception as e:
+                        corrupt_images.append(f"{img_rel} ({str(e)})")
+            
+            # Check center offset params
+            sim_params = item.get('sim_params', {})
+            dx = sim_params.get('center_dx_px')
+            dy = sim_params.get('center_dy_px')
+            
+            if dx is not None and dy is not None:
+                offset_samples.append((float(dx), float(dy)))
         
         expected_split_name = label_file.stem.replace('_', '/', 1) # industrial_sodium_train -> industrial_sodium/train
         # Handle cases where underscore might be in domain name
-        # The manifest keys are like "industrial_sodium/train"
         if expected_split_name not in splits:
             # try finding the split name in manifest keys
             for k in splits.keys():
@@ -84,15 +109,31 @@ def verify_dataset(root_dir):
             print(f"  - {m}")
     else:
         print("[Success] All images referenced in JSONL exist on disk.")
+        
+    if corrupt_images:
+        print(f"[Error] Corrupt images: {len(corrupt_images)}")
+        for m in corrupt_images[:5]:
+            print(f"  - {m}")
+    else:
+        print("[Success] All checked images are valid.")
 
     if offset_samples:
         dxs = [s[0] for s in offset_samples]
         dys = [s[1] for s in offset_samples]
         print(f"Center offset range: dx:[{min(dxs):.2f}, {max(dxs):.2f}], dy:[{min(dys):.2f}, {max(dys):.2f}]")
-        if abs(min(dxs)) <= 81 and max(dxs) <= 81:
-            print("[Success] Center offset is within the reasonable range (±80).")
+        
+        # Dynamic check
+        if image_size:
+            w, h = image_size
+            limit_x = w * 0.25
+            limit_y = h * 0.25
         else:
-            print("[Warning] Center offset exceeds ±80 range!")
+            limit_x, limit_y = 128.0, 128.0 # Fallback
+            
+        if abs(min(dxs)) <= limit_x and max(dxs) <= limit_x and abs(min(dys)) <= limit_y and max(dys) <= limit_y:
+            print(f"[Success] Center offset is within safe range (±{limit_x:.1f}px).")
+        else:
+            print(f"[Warning] Center offset exceeds ±{limit_x:.1f}px range!")
     else:
         print("[Warning] No center offset parameters found in sim_params.")
 

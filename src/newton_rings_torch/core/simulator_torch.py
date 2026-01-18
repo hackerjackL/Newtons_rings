@@ -28,6 +28,7 @@ class NewtonRingsSimulatorTorch:
         self.device = torch.device(device)
         self.dtype = dtype
         self._resp_cache = {}
+        self._grid_cache = {}  # Cache for coordinate grids
         
         # JIT Compilation
         # We compile the static computational cores. 
@@ -65,7 +66,24 @@ class NewtonRingsSimulatorTorch:
             return float(val.view(-1)[0].item())
         return float(val)
 
+    def _get_grid(self, h: int, w: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Get or create cached coordinate grid (xx, yy)."""
+        key = (h, w, self.device)
+        if key in self._grid_cache:
+            return self._grid_cache[key]
+        
+        # Create base grid
+        yy = torch.arange(0, h, dtype=torch.float64, device=self.device).view(1, h, 1).expand(1, h, w)
+        xx = torch.arange(0, w, dtype=torch.float64, device=self.device).view(1, 1, w).expand(1, h, w)
+        
+        self._grid_cache[key] = (xx, yy)
+        return xx, yy
+
     def render(self, params: Dict, rng: torch.Generator, layer: str = "L2", return_maps: bool = False) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        # Physics Assertions
+        assert float(params.get("wavelength_m", 1.0)) > 0, "wavelength_m must be positive"
+        assert float(params.get("curvature_radius_m", 1.0)) > 0, "curvature_radius_m must be positive"
+        
         # ... (Same render logic but using compiled functions) ...
         # Since render calls render_tracks logic mostly, let's look at render_tracks.
         # But render() is distinct entry point.
@@ -80,7 +98,13 @@ class NewtonRingsSimulatorTorch:
         cx = (w - 1) / 2.0 + cx_shift
         cy = (h - 1) / 2.0 + cy_shift
         center_xy = torch.stack([cx, cy], dim=-1)
-        xx, yy, dx_m, dy_m, r = make_grid(h, w, float(self.image.pixel_size_m), center_xy, device=self.device)
+        
+        # Optimized Grid Generation (Cached)
+        xx, yy = self._get_grid(h, w)
+        
+        # Scalar logic for render() (mostly non-batched)
+        dx_m = (xx - cx) * float(self.image.pixel_size_m)
+        dy_m = (yy - cy) * float(self.image.pixel_size_m)
         
         wavelength_m = self._get_param_tensor(params, "wavelength_m")
         n = self._get_param_tensor(params, "refractive_index")
@@ -98,7 +122,7 @@ class NewtonRingsSimulatorTorch:
         tilt_x, tilt_y = _view(tilt_x), _view(tilt_y)
         
         t = t0 + (dx_m * dx_m) / (2.0 * torch.clamp(Rx, min=1e-12)) + (dy_m * dy_m) / (2.0 * torch.clamp(Ry, min=1e-12)) + tilt_x * dx_m + tilt_y * dy_m
-        phase_coeff = (4.0 * 3.141592653589793 * _view(n)) * t
+        phase_coeff = (4.0 * torch.pi * _view(n)) * t
         
         base = self._get_param_tensor(params, "intensity_base", 0.0)
         contrast = self._get_param_tensor(params, "intensity_contrast", 1.0)
@@ -217,13 +241,29 @@ class NewtonRingsSimulatorTorch:
         return img_uint, maps
 
     def render_tracks(self, params: Dict, rng: torch.Generator, tracks: Tuple[str, ...] = ("raw", "srgb"), layer: str = "L2", return_maps: bool = False) -> Tuple[Dict[str, torch.Tensor], Dict[str, torch.Tensor]]:
+        # Physics Assertions
+        assert float(self.image.pixel_size_m) > 0, "pixel_size_m must be positive"
+        # Note: In batch mode, params values are tensors. We check min value.
+        wl = params.get("wavelength_m")
+        if isinstance(wl, torch.Tensor):
+            assert wl.min() > 0, "wavelength_m must be positive"
+        
         h, w = int(self.image.height), int(self.image.width)
         cx_shift = self._get_param_tensor(params, "center_dx_px", 0.0)
         cy_shift = self._get_param_tensor(params, "center_dy_px", 0.0)
         cx = (w - 1) / 2.0 + cx_shift
         cy = (h - 1) / 2.0 + cy_shift
-        center_xy = torch.stack([cx, cy], dim=-1)
-        xx, yy, dx_m, dy_m, _ = make_grid(h, w, float(self.image.pixel_size_m), center_xy, device=self.device)
+        
+        # Optimized Grid Generation (Cached)
+        xx, yy = self._get_grid(h, w)
+        
+        # Reshape centers for broadcasting: (B, 1, 1)
+        def _view(t): return t.view(-1, 1, 1) if t.ndim > 0 else t
+        cx, cy = _view(cx), _view(cy)
+        
+        pixel_size = float(self.image.pixel_size_m)
+        dx_m = (xx - cx) * pixel_size
+        dy_m = (yy - cy) * pixel_size
         
         wavelength_m = self._get_param_tensor(params, "wavelength_m")
         n = self._get_param_tensor(params, "refractive_index")
@@ -236,12 +276,11 @@ class NewtonRingsSimulatorTorch:
         tilt_x = self._get_param_tensor(params, "tilt_x", 0.0)
         tilt_y = self._get_param_tensor(params, "tilt_y", 0.0)
         
-        def _view(t): return t.view(-1, 1, 1) if t.ndim > 0 else t
         Rx, Ry, t0 = _view(Rx), _view(Ry), _view(t0)
         tilt_x, tilt_y = _view(tilt_x), _view(tilt_y)
         
         t = t0 + (dx_m * dx_m) / (2.0 * torch.clamp(Rx, min=1e-12)) + (dy_m * dy_m) / (2.0 * torch.clamp(Ry, min=1e-12)) + tilt_x * dx_m + tilt_y * dy_m
-        phase_coeff = (4.0 * 3.141592653589793 * _view(n)) * t
+        phase_coeff = (4.0 * torch.pi * _view(n)) * t
         
         base = self._get_param_tensor(params, "intensity_base", 0.0)
         contrast = self._get_param_tensor(params, "intensity_contrast", 1.0)
@@ -426,23 +465,18 @@ class NewtonRingsSimulatorTorch:
                 
                 if bool(self._get_scalar_param(params, "isp_auto_exposure", True)):
                     # Compute 98th percentile per image
-                    # Reshape to (B, -1)
+                    # Robust AE: Use quantile instead of max to avoid hot pixel issues.
+                    target_level = 0.9
+                    
                     if rgb_lin.ndim == 4:
                         flat = rgb_lin.view(rgb_lin.shape[0], -1)
-                        # kthvalue is slow? Use max or mean * k?
-                        # Use max for safety against clipping, or mean * 5?
-                        # Let's use quantile 0.98 approximation: sort?
-                        # Sorting is expensive.
-                        # Fast approximation: max.
-                        # Or just use mean * 4 (assuming sparse rings).
-                        # Let's use max for now to be safe against saturation.
-                        p98 = torch.amax(flat, dim=1).view(-1, 1, 1, 1)
+                        # Use torch.quantile for robustness
+                        p98 = torch.quantile(flat, 0.98, dim=1).view(-1, 1, 1, 1)
                     elif rgb_lin.ndim == 3:
-                        p98 = torch.max(rgb_lin)
+                        p98 = torch.quantile(rgb_lin, 0.98)
                     else:
                         p98 = torch.max(rgb_lin)
                         
-                    target_level = 0.9
                     # Prevent div by zero
                     p98 = torch.clamp(p98, min=1e-6)
                     ae_gain = target_level / p98
