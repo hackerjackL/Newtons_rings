@@ -1,53 +1,23 @@
-# Newton's Rings Benchmark Baselines
+# Newton's Rings Baselines
 
-This directory contains a structured collection of baseline algorithms for the Newton's Rings Spectral-Geometric Benchmark.
+This directory contains the source code for the benchmark algorithms.
 
-## Directory Structure
+**Note:** For detailed instructions on how to run these baselines, please refer to the main documentation at [**`../docs/benchmark.md`**](../docs/benchmark.md).
 
-### `common/`
-Shared utilities for all baselines.
-- `dataset_utils.py`: Unified `NewtonRingsDataset` loader (supports RGB/RAW, Train/Val/Test splits).
-- `metrics.py`: Standardized metrics (R2, MAPE, MAE).
+## Structure
 
-### `rgb/`
-Baselines operating on standard 8-bit sRGB images (Simulated Camera Output).
-- **`classical/`**:
-  - `radial_profile.py`: 1D Signal Processing (Peak Counting). Robust baseline.
-  - `hough_transform.py`: 2D Geometric Detection. "Negative Control" (fails on complex data).
-- **`ml/`**:
-  - `random_forest.py`: Random Forest Regressor using HOG features. Demonstrates feasibility of texture-based physics extraction.
-- **`dl/`**:
-  - `resnet18.py`: Deep Learning Regression (End-to-End). State-of-the-art potential.
+*   **`methods/`**:
+    *   **`classical/`**: Training-free methods (e.g., Template Matching).
+    *   **`ml/`**: Machine Learning methods (HOG/LBP + XGBoost/RF).
+    *   **`dl/`**: Deep Learning methods (ResNet, ViT).
+*   **`common/`**: Shared utilities (Dataset loading, Metrics, Loss functions).
+*   **`run_baseline.py`**: The unified entry point for running all baselines.
 
-### `raw/`
-Baselines for 16-bit linear RAW data (Future Work).
-- Currently placeholders as the default benchmark config generates sRGB.
+## Quick Usage
 
-### `legacy/`
-Archived scripts from previous development phases.
+Do not run scripts inside `methods/` directly. Always use the `run_baseline.py` wrapper from the project root or this directory.
 
-## Usage
-
-All scripts are standalone and can be run directly. They default to looking for the dataset in `../../runs/vis512_final_benchmark`.
-
-### 1. Run Classical Baselines
 ```bash
-python rgb/classical/radial_profile.py
-python rgb/classical/hough_transform.py
+# Example: Run Template Matching
+python run_baseline.py --method classical --data_root ../runs/vis512_final_benchmark
 ```
-
-### 2. Run Machine Learning Baseline
-```bash
-python rgb/ml/random_forest.py
-```
-
-### 3. Run Deep Learning Baseline
-```bash
-python rgb/dl/resnet18.py --epochs 20
-```
-
-## Requirements
-- `torch`, `torchvision`
-- `numpy`, `scipy`, `scikit-learn`, `scikit-image`
-- `opencv-python`
-- `tqdm`

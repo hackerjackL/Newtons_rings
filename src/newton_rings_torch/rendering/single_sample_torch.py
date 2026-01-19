@@ -69,11 +69,24 @@ def render_one_sample_torch(task: Dict[str, Any]) -> Dict[str, Any]:
         images_out = {}
         if "raw" in tracks and "raw" in outs:
             rel_raw = Path("images_raw") / save_split_path / f"{i:06d}.png"
-            save_png_uint(outs["raw"].cpu().numpy(), out_dir / rel_raw)
+            raw_np = outs["raw"].cpu().numpy()
+            if raw_np.ndim == 3 and raw_np.shape[0] == 1:
+                raw_np = raw_np[0]
+            elif raw_np.ndim == 4 and raw_np.shape[0] == 1:
+                raw_np = raw_np[0]
+            if raw_np.ndim == 3 and raw_np.shape[-1] == 3:
+                print(f"[Error] Unexpected 3-channel RAW detected. Converting to grayscale. split={split} index={i} shape={raw_np.shape} dtype={raw_np.dtype}")
+                raw_f = raw_np.astype(np.float64)
+                raw_np = np.round(0.2126 * raw_f[..., 0] + 0.7152 * raw_f[..., 1] + 0.0722 * raw_f[..., 2])
+                raw_np = np.clip(raw_np, 0, 65535).astype(np.uint16)
+            save_png_uint(raw_np, out_dir / rel_raw)
             images_out["raw"] = str(rel_raw).replace("\\", "/")
         if "srgb" in tracks and "srgb" in outs:
             rel_srgb = Path("images_srgb") / save_split_path / f"{i:06d}.png"
-            save_png_uint(outs["srgb"].cpu().numpy(), out_dir / rel_srgb)
+            srgb_np = outs["srgb"].cpu().numpy()
+            if srgb_np.ndim == 4 and srgb_np.shape[0] == 1:
+                srgb_np = srgb_np[0]
+            save_png_uint(srgb_np, out_dir / rel_srgb)
             images_out["srgb"] = str(rel_srgb).replace("\\", "/")
         rel_img = Path(images_out.get("srgb", next(iter(images_out.values()), "")))
         meta_out = outs.get("_meta", {}) if isinstance(outs, dict) else {}
@@ -190,27 +203,33 @@ def save_results_torch(task: Dict[str, Any]) -> None:
     else:
         save_split_path = split
     
-    # --- DeepMind Style Data Organization ---
-    # Separate RGB and Gray domains for better engineering usability
-    cam_mode_raw = str(task["sim_params"].get("camera_mode", "gray")).lower()
-    if cam_mode_raw in ("rgb", "color", "colour"):
-        collection_root = "rgb_collection"
-    else:
-        collection_root = "gray_collection"
-        
     # Process outputs
     images_out = {}
     
     if "raw" in outs:
-        rel_raw = Path(collection_root) / "raw" / save_split_path / f"{i:06d}.png"
+        rel_raw = Path("images_raw") / save_split_path / f"{i:06d}.png"
         ensure_dir(out_dir / rel_raw.parent)
-        save_png_uint(outs["raw"].numpy(), out_dir / rel_raw)
+        raw_np = outs["raw"].numpy()
+        if raw_np.ndim == 3 and raw_np.shape[0] == 1:
+            raw_np = raw_np[0]
+        elif raw_np.ndim == 4 and raw_np.shape[0] == 1:
+            raw_np = raw_np[0]
+        if raw_np.ndim == 3 and raw_np.shape[-1] == 3:
+            print(f"[Error] Unexpected 3-channel RAW detected. Converting to grayscale. split={split} index={i} shape={raw_np.shape} dtype={raw_np.dtype}")
+            import numpy as np
+            raw_f = raw_np.astype(np.float64)
+            raw_np = np.round(0.2126 * raw_f[..., 0] + 0.7152 * raw_f[..., 1] + 0.0722 * raw_f[..., 2])
+            raw_np = np.clip(raw_np, 0, 65535).astype(np.uint16)
+        save_png_uint(raw_np, out_dir / rel_raw)
         images_out["raw"] = str(rel_raw).replace("\\", "/")
         
     if "srgb" in outs:
-        rel_srgb = Path(collection_root) / "srgb" / save_split_path / f"{i:06d}.png"
+        rel_srgb = Path("images_srgb") / save_split_path / f"{i:06d}.png"
         ensure_dir(out_dir / rel_srgb.parent)
-        save_png_uint(outs["srgb"].numpy(), out_dir / rel_srgb)
+        srgb_np = outs["srgb"].numpy()
+        if srgb_np.ndim == 4 and srgb_np.shape[0] == 1:
+            srgb_np = srgb_np[0]
+        save_png_uint(srgb_np, out_dir / rel_srgb)
         images_out["srgb"] = str(rel_srgb).replace("\\", "/")
         
     rel_img = Path(images_out.get("srgb", next(iter(images_out.values()), "")))

@@ -1,5 +1,5 @@
 version: 4
-output_dir: out/vis512_hard
+output_dir: out/benchmark_medium
 seed: 42
 
 image:
@@ -9,8 +9,8 @@ image:
   bit_depth: 8
 
 dataset:
-  name: "newton_rings_hard"
-  description: "Hard benchmark with larger center offset (±50px) and higher noise"
+  name: "newton_rings_benchmark_medium"
+  description: "Medium benchmark (Intermediate difficulty) with moderate center offset (±50px)"
   tracks: [srgb, raw]
   domains:
     industrial_sodium:
@@ -108,20 +108,19 @@ camera:
   tone_curve: gamma
 
 params:
+  raw_pack_16bit: false
   curvature_radius_m: {min: 0.2, max: 1.0}
   refractive_index: {min: 1.0, max: 1.5}
   t0_m: {min: 0.0, max: 50.0e-9}
   phase_offset_rad: {min: 0.0, max: 6.28318}
   visibility: {min: 0.1, max: 1.0}
-  reflection_coeff: {min: 0.04, max: 0.1}
   center_dx_px: {min: -50.0, max: 50.0}
   center_dy_px: {min: -50.0, max: 50.0}
-  tilt_x: {min: -0.005, max: 0.005}
-  tilt_y: {min: -0.005, max: 0.005}
-  gain: {min: 1.0, max: 1.0}
+  tilt_x: {min: -0.00005, max: 0.00005}
+  tilt_y: {min: -0.00005, max: 0.00005}
   read_noise_e: {min: 1.0, max: 40.0}
   vignetting_strength: {min: 0.0, max: 0.5}
-  blur_sigma_px: {min: 0.5, max: 5.0}
+  blur_sigma_px: {min: 0.5, max: 3.0}
   photons_per_pixel: {min: 1500, max: 2500}
   dark_offset: {min: 0.0, max: 0.0}
   saturation_level: {min: 1.0, max: 1.0}

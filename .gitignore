@@ -37,6 +37,7 @@ result/
 # IDE
 .idea/
 .vscode/
+.trae/
 *.swp
 *.swo
 

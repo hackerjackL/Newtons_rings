@@ -54,6 +54,17 @@ def save_png_uint(img: np.ndarray, path: Path) -> None:
 
     # RGB is saved as uint8 PNG for broad compatibility.
     if img.ndim == 3 and img.shape[2] == 3:
+        if img.dtype == np.uint16:
+            # Save as 16-bit RGB
+            # Mode "I;16" is for single channel. For RGB 16-bit, PIL uses "I" mode but it's tricky.
+            # Actually, PIL supports 'I;16' for single channel. For RGB 16-bit, it's better to use OpenCV or specific PIL mode.
+            # PIL 'RGB' mode implies 8-bit per channel.
+            # To save 16-bit RGB, we can use OpenCV which handles it natively and correctly.
+            import cv2
+            # OpenCV uses BGR
+            cv2.imwrite(str(path), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+            return
+        
         if img.dtype != np.uint8:
             img8 = np.clip(img.astype(np.float64), 0, 255).astype(np.uint8)
         else:

@@ -1,5 +1,5 @@
 version: 4
-output_dir: out/vis512_hard
+output_dir: out/benchmark_hard
 seed: 42
 
 image:
@@ -9,8 +9,8 @@ image:
   bit_depth: 8
 
 dataset:
-  name: "newton_rings_hard"
-  description: "Hard benchmark with larger center offset (±50px) and higher noise"
+  name: "newton_rings_benchmark_hard"
+  description: "Hard benchmark with large center offset and realistic noise"
   tracks: [srgb, raw]
   domains:
     industrial_sodium:
@@ -45,10 +45,10 @@ dataset:
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.2, 0.8, 1.0], apply_wb: true}
       params:
         wavelength_m: {min: 580.0e-9, max: 600.0e-9}
-        center_dx_px: {min: -30, max: 30}
-        center_dy_px: {min: -30, max: 30}
-        visibility: {min: 0.4, max: 0.8}
-        read_noise_e: {min: 5.0, max: 15.0}
+        center_dx_px: {min: -25, max: 25}
+        center_dy_px: {min: -25, max: 25}
+        visibility: {min: 0.6, max: 0.9}
+        read_noise_e: {min: 1.0, max: 5.0}
         blur_sigma_px: {min: 1.0, max: 1.5}
     scientific_red:
       light: {mode: monochrome}
@@ -57,8 +57,8 @@ dataset:
         wavelength_m: {min: 620.0e-9, max: 680.0e-9}
         center_dx_px: {min: -40, max: 40}
         center_dy_px: {min: -40, max: 40}
-        visibility: {min: 0.3, max: 0.7}
-        read_noise_e: {min: 10.0, max: 25.0}
+        visibility: {min: 0.6, max: 0.8}
+        read_noise_e: {min: 1.0, max: 5.0}
         blur_sigma_px: {min: 1.2, max: 2.0}
     scientific_blue:
       light: {mode: monochrome}
@@ -67,15 +67,15 @@ dataset:
         wavelength_m: {min: 405.0e-9, max: 485.0e-9}
         center_dx_px: {min: -50, max: 50}
         center_dy_px: {min: -50, max: 50}
-        visibility: {min: 0.1, max: 0.5}
-        read_noise_e: {min: 15.0, max: 35.0}
+        visibility: {min: 0.5, max: 0.8}
+        read_noise_e: {min: 3.0, max: 8.0}
         blur_sigma_px: {min: 1.5, max: 2.5}
     cheap_microscope:
       light: {mode: white}
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
       params:
         white_center_wavelength_m: {min: 450.0e-9, max: 650.0e-9}
-        white_fwhm_m: {min: 300.0e-9, max: 300.0e-9}
+        white_fwhm_m: {min: 250.0e-9, max: 350.0e-9}
         white_num_samples: 31
         center_dx_px: {min: -50, max: 50}
         center_dy_px: {min: -50, max: 50}
@@ -88,9 +88,9 @@ dataset:
       params:
         center_dx_px: {min: -40, max: 40}
         center_dy_px: {min: -40, max: 40}
-        visibility: {min: 0.2, max: 0.6}
-        read_noise_e: {min: 10.0, max: 30.0}
-        blur_sigma_px: {min: 1.0, max: 2.0}
+        visibility: {min: 0.8, max: 1.0}
+        read_noise_e: {min: 0.5, max: 2.0}
+        blur_sigma_px: {min: 0.5, max: 1.2}
 
 isp:
   tone_curve: gamma
@@ -108,20 +108,19 @@ camera:
   tone_curve: gamma
 
 params:
-  curvature_radius_m: {min: 0.2, max: 1.0}
+  raw_pack_16bit: false
+  curvature_radius_m: {min: 0.2, max: 0.6}
   refractive_index: {min: 1.0, max: 1.5}
   t0_m: {min: 0.0, max: 50.0e-9}
   phase_offset_rad: {min: 0.0, max: 6.28318}
   visibility: {min: 0.1, max: 1.0}
-  reflection_coeff: {min: 0.04, max: 0.1}
   center_dx_px: {min: -50.0, max: 50.0}
   center_dy_px: {min: -50.0, max: 50.0}
-  tilt_x: {min: -0.00005, max: 0.00005}
-  tilt_y: {min: -0.00005, max: 0.00005}
-  gain: {min: 1.0, max: 1.0}
+  tilt_x: {min: -0.005, max: 0.005}
+  tilt_y: {min: -0.005, max: 0.005}
   read_noise_e: {min: 1.0, max: 40.0}
   vignetting_strength: {min: 0.0, max: 0.5}
-  blur_sigma_px: {min: 0.5, max: 3.0}
+  blur_sigma_px: {min: 0.5, max: 5.0}
   photons_per_pixel: {min: 1500, max: 2500}
   dark_offset: {min: 0.0, max: 0.0}
   saturation_level: {min: 1.0, max: 1.0}

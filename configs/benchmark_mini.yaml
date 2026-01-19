@@ -1,5 +1,5 @@
 version: 4
-output_dir: runs/vis512_verification_mini
+output_dir: runs/benchmark_mini
 seed: 42
 
 image:
@@ -9,36 +9,30 @@ image:
   bit_depth: 8
 
 dataset:
-  name: "newton_rings_verification_mini"
+  name: "newton_rings_benchmark_mini"
   description: "Mini verification set (Total 90 images)"
   tracks: [srgb]
   domains:
-    # --- RGB Collection (Total: 60) ---
     industrial_sodium:
       train: 10
       val: 2
       test: 3
       policy: iid
-    
     scientific_red:
       train: 10
       val: 2
       test: 3
       policy: iid
-      
     scientific_blue:
       train: 10
       val: 2
       test: 3
       policy: iid
-      
     cheap_microscope:
       train: 10
       val: 2
       test: 3
       policy: ood
-
-    # --- Gray Collection (Total: 30) ---
     precision_mono:
       train: 20
       val: 5
@@ -46,68 +40,37 @@ dataset:
       policy: iid
 
   domain_overrides:
-    # --- Domain 1: Sodium (Yellow-Orange Continuous) ---
     industrial_sodium:
-      light:
-        mode: monochrome
-      camera:
-        mode: rgb
-        sensor: bayer
-        wb_rgb: [1.2, 0.8, 1.0] 
-        apply_wb: true
+      light: {mode: monochrome}
+      camera: {mode: rgb, sensor: bayer, wb_rgb: [1.2, 0.8, 1.0], apply_wb: true}
       params:
-        # Wavelength range: 580nm - 600nm (Covers various yellow/amber sources)
         wavelength_m: {min: 580.0e-9, max: 600.0e-9}
         intensity_base: {min: 0.01, max: 0.02}
         intensity_contrast: {min: 0.1, max: 0.15}
         read_noise_e: {min: 1.0, max: 3.0}
         isp_auto_exposure: true
-
-    # --- Domain 2: Scientific Red (Long Wavelength Continuous) ---
     scientific_red:
-      light:
-        mode: monochrome
-      camera:
-        mode: rgb
-        sensor: bayer
-        wb_rgb: [1.0, 1.0, 1.0] 
-        apply_wb: true
+      light: {mode: monochrome}
+      camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
       params:
-        # Wavelength range: 620nm - 680nm (HeNe, Diode, Deep Red LED)
         wavelength_m: {min: 620.0e-9, max: 680.0e-9}
         intensity_base: {min: 0.005, max: 0.01}
         intensity_contrast: {min: 0.1, max: 0.15}
         read_noise_e: {min: 1.0, max: 2.0}
         isp_auto_exposure: true
-
-    # --- Domain 3: Scientific Blue (Short Wavelength Continuous) ---
     scientific_blue:
-      light:
-        mode: monochrome
-      camera:
-        mode: rgb
-        sensor: bayer
-        wb_rgb: [1.0, 1.0, 1.0]
-        apply_wb: true
+      light: {mode: monochrome}
+      camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
       params:
-        # Wavelength range: 405nm - 485nm (Violet, Blue, Cyan)
         wavelength_m: {min: 405.0e-9, max: 485.0e-9}
         intensity_base: {min: 0.005, max: 0.01}
         intensity_contrast: {min: 0.1, max: 0.15}
         read_noise_e: {min: 1.0, max: 2.0}
         isp_auto_exposure: true
-
-    # --- Domain 4: Cheap Microscope (Broadband Color Temp Drift) ---
     cheap_microscope:
-      light:
-        mode: white
-      camera:
-        mode: rgb
-        sensor: bayer
-        wb_rgb: [1.2, 1.0, 0.8]
-        apply_wb: true
+      light: {mode: white}
+      camera: {mode: rgb, sensor: bayer, wb_rgb: [1.2, 1.0, 0.8], apply_wb: true}
       params:
-        # White Center: 450nm (Cool) to 650nm (Warm) random drift
         white_center_wavelength_m: {min: 450.0e-9, max: 650.0e-9}
         white_fwhm_m: {min: 300.0e-9, max: 300.0e-9}
         white_num_samples: 31
@@ -121,14 +84,10 @@ dataset:
             num_blobs: {min: 2, max: 5}
             radius_px: {min: 20, max: 60}
         isp_auto_exposure: true
-
-    # --- Domain 5: Precision Mono (Gray) ---
     precision_mono:
-      light:
-        mode: monochrome
-      camera:
-        mode: gray
-        sensor: sCMOS
+      light: {mode: monochrome}
+      camera: {mode: gray}
+      sensor: sCMOS
       params:
         wavelength_m: {min: 550.0e-9, max: 550.0e-9}
         intensity_base: {min: 0.01, max: 0.02}
@@ -136,7 +95,6 @@ dataset:
         read_noise_e: {min: 0.5, max: 1.5}
         isp_auto_exposure: true
 
-# Global Defaults
 isp:
   tone_curve: gamma
   gamma: 2.2
@@ -153,36 +111,24 @@ camera:
   tone_curve: gamma
 
 params:
-  # Physics - Curvature Radius Variation is Key for Benchmark
+  raw_pack_16bit: false
   curvature_radius_m: {min: 0.2, max: 1.0}
   refractive_index: {min: 1.0, max: 1.5}
   t0_m: {min: 0.0, max: 50.0e-9}
   phase_offset_rad: {min: 0.0, max: 6.28318}
   visibility: {min: 0.8, max: 1.0}
-  reflection_coeff: {min: 0.04, max: 0.1}
-  
-  # Geometry
   curvature_radius_x_m: {min: 0.2, max: 1.0}
   curvature_radius_y_m: {min: 0.2, max: 1.0}
-  
-  # Robustness - Center Offset (DeepMind Level)
   center_dx_px: {min: -200.0, max: 200.0}
   center_dy_px: {min: -200.0, max: 200.0}
-  
-  # Robustness - Tilt (Elliptical Rings)
   tilt_x: {min: -0.00005, max: 0.00005}
   tilt_y: {min: -0.00005, max: 0.00005}
-  
-  # Camera
-  gain: {min: 1.0, max: 1.0}
   read_noise_e: {min: 1.0, max: 5.0}
   vignetting_strength: {min: 0.0, max: 0.1}
   blur_sigma_px: {min: 0.5, max: 1.0}
   photons_per_pixel: {min: 1500, max: 2500}
   dark_offset: {min: 0.0, max: 0.0}
   saturation_level: {min: 1.0, max: 1.0}
-  
-  # ISP
   isp_auto_exposure: true
   camera_apply_ccm: false
 

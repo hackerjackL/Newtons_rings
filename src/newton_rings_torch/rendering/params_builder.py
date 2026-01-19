@@ -140,6 +140,25 @@ def build_sample_params(
         params["camera_mode"] = str(cam.get("mode", "gray")).lower()
         if params["camera_mode"] in ("rgb", "color", "colour"):
             rgb_cfg = cam.get("rgb", {}) or {}
+            if not rgb_cfg:
+                rgb_keys = (
+                    "sensor",
+                    "profile",
+                    "qe_calibration_mode",
+                    "apply_wb",
+                    "wb_rgb",
+                    "wb_rgb_range",
+                    "apply_ccm",
+                    "ccm",
+                    "cfa_pattern",
+                    "demosaic",
+                    "raw_bit_depth",
+                    "photons_per_pixel_rgb",
+                    "read_noise_e_rgb",
+                    "dark_offset_rgb",
+                    "saturation_level_rgb",
+                )
+                rgb_cfg = {k: cam[k] for k in rgb_keys if k in cam}
             params["camera_rgb_cfg"] = rgb_cfg
             params["qe_calibration_mode"] = str(rgb_cfg.get("qe_calibration_mode", cam.get("qe_calibration_mode", "absolute")))
             prof = rgb_cfg.get("profile", "generic_rgb_v1")
@@ -178,7 +197,7 @@ def build_sample_params(
             params["gain_e_per_dn"] = float(sensor_phys.get("gain_e_per_dn", 1.0))
             fw_default = (2 ** int(params["adc_bit_depth"]) - 1) * float(params["gain_e_per_dn"])
             params["full_well_e"] = float(sensor_phys.get("full_well_e", fw_default))
-            params["raw_pack_16bit"] = bool(sensor_phys.get("raw_pack_16bit", True))
+            params["raw_pack_16bit"] = bool(sensor_phys.get("raw_pack_16bit", False))
 
             inst = cam.get("instances", {}) or {}
             params["fpn_enable"] = bool(inst.get("fpn_enable", False))

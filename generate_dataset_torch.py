@@ -23,7 +23,7 @@ def main() -> None:
     parser.add_argument("--num_train", type=int, default=None, help="Override dataset.num_train")
     parser.add_argument("--num_val", type=int, default=None, help="Override dataset.num_val")
     parser.add_argument("--num_test", type=int, default=None, help="Override dataset.num_test")
-    parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "cuda"], help="Compute device")
+    parser.add_argument("--device", type=str, default="cpu", help="Compute device (e.g., 'cpu', 'cuda', 'cuda:0', 'mps')")
     parser.add_argument("--dtype", type=str, default="float32", choices=["float32", "float64"], help="Compute dtype")
     parser.add_argument("--micro_batch", type=int, default=1, help="Micro-batch size for GPU")
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile JIT optimization")

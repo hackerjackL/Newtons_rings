@@ -411,7 +411,8 @@ class NewtonRingsSimulatorTorch:
             gain_e = self._get_param_tensor(params, "gain_e_per_dn", gain_s)
             fw = self._get_param_tensor(params, "full_well_e", fw_s)
             
-            if I_linear.ndim == 4 and sensor in ("bayer", "cfa"):
+            is_rgb = ((I_linear.ndim == 4 and I_linear.shape[-1] == 3) or (I_linear.ndim == 3 and I_linear.shape[-1] == 3))
+            if sensor in ("bayer", "cfa") and is_rgb:
                 mosaic = rgb_to_bayer_mosaic(I_linear, pattern=pattern)
                 ppp = self._get_param_tensor(params, "photons_per_pixel", 1000.0)
                 rne = self._get_param_tensor(params, "read_noise_e", 0.0)
@@ -421,9 +422,11 @@ class NewtonRingsSimulatorTorch:
                 
                 # Raw output logic (kept same)
                 if "raw" in tracks:
-                    raw_pack = bool(self._get_scalar_param(params, "raw_pack_16bit", True))
+                    raw_pack = bool(self._get_scalar_param(params, "raw_pack_16bit", False))
                     shift = int(max(0, 16 - int(adc_bits_s)))
                     raw_uint = dn_q.to(torch.uint16)
+                    if raw_uint.ndim == 4 or (raw_uint.ndim == 3 and raw_uint.shape[-1] == 3):
+                        raise ValueError(f"RAW must be Bayer mosaic (H,W) or batched (B,H,W). Got shape={tuple(raw_uint.shape)}")
                     if raw_pack and shift > 0:
                         raw_uint = (raw_uint.to(torch.int32) << shift).to(torch.uint16)
                     outputs["raw"] = raw_uint
@@ -512,7 +515,7 @@ class NewtonRingsSimulatorTorch:
                 
                 # Raw output logic for non-Bayer
                 if "raw" in tracks:
-                    raw_pack = bool(self._get_scalar_param(params, "raw_pack_16bit", True))
+                    raw_pack = bool(self._get_scalar_param(params, "raw_pack_16bit", False))
                     shift = int(max(0, 16 - int(adc_bits_s)))
                     raw_uint = dn_q.to(torch.uint16)
                     if raw_pack and shift > 0:
