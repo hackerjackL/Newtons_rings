@@ -18,21 +18,11 @@ def preprocess_gray(img_input):
             # Bayer packed or other
             gray = img_np.mean(axis=2)
     elif img_np.ndim == 2:
-        # Single channel (could be Bayer)
-        if img_np.dtype == np.uint16 or img_np.dtype == np.int32:
-            # Scale to 8-bit for standard ML features
-            # But let's check if it's Bayer
-            h, w = img_np.shape
-            if h % 2 == 0 and w % 2 == 0:
-                # 2x2 mean pooling to remove Bayer pattern
-                img_reshaped = img_np[:h-h%2, :w-w%2].reshape(h//2, 2, w//2, 2)
-                gray = img_reshaped.mean(axis=(1, 3))
-                # Resize back or keep small? Keep original size for feature extractors
-                gray = cv2.resize(gray, (w, h), interpolation=cv2.INTER_LINEAR)
-            else:
-                gray = img_np
-        else:
-            gray = img_np
+        # Single channel
+        # We assume the image is already demosaiced or intensity-based.
+        # Aggressive downsampling (2x2 mean) for Bayer is risky if data is not actually Bayer.
+        # So we just treat it as a high-bit-depth grayscale image.
+        gray = img_np
     else:
         gray = img_np
         

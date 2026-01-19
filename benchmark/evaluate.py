@@ -38,12 +38,11 @@ def _iter_jsonl(path: Path) -> Iterable[Dict]:
                 continue
 
 
-def _get_nested(d: Dict, keys: Tuple[str, ...], default: str = "unknown") -> str:
+def _get_nested(d: Dict, keys: Tuple[str, ...], default: str = None) -> str:
     cur = d
     for k in keys:
         if not isinstance(cur, dict) or k not in cur:
             return default
-        cur = cur.get(k)
     if cur is None:
         return default
     return str(cur)
@@ -54,9 +53,9 @@ class GroundTruth:
     """Ground truth container for a single sample."""
     split: str
     index: int
-    R_m: float           # Curvature radius (meters)
-    x0_px: float         # Center x-coordinate (pixels)
-    y0_px: float         # Center y-coordinate (pixels)
+    R_m: Optional[float]           # Curvature radius (meters) - Optional for real data
+    x0_px: Optional[float]         # Center x-coordinate (pixels) - Optional for real data
+    y0_px: Optional[float]         # Center y-coordinate (pixels) - Optional for real data
     light_mode: str      # Light source mode
     light_spectrum_id: str  # spectrum template id (or unknown)
     camera_mode: str     # gray / rgb
@@ -78,6 +77,7 @@ class GroundTruth:
     domain_sensor_instance: str
     domain_track: str
     measurability_bin: str
+    is_real: bool = False # Flag for real-world data
 
 
 def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path] = None) -> Dict[int, GroundTruth]:
@@ -111,14 +111,28 @@ def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path]
             spectrum_id = str(ls.get("spectrum_id", ls.get("spectrum", "unknown")))
         else:
             spectrum_id = "unknown"
-        w = float(sp["image_width"])
-        h = float(sp["image_height"])
-        dx = float(sp.get("center_dx_px", 0.0))
-        dy = float(sp.get("center_dy_px", 0.0))
-        
-        # Compute absolute center coordinates
-        x0 = (w - 1) / 2.0 + dx
-        y0 = (h - 1) / 2.0 + dy
+        # Compute absolute center coordinates (Handle Missing)
+        if "image_width" in sp and "image_height" in sp:
+            w = float(sp["image_width"])
+            h = float(sp["image_height"])
+            dx = float(sp.get("center_dx_px", 0.0))
+            dy = float(sp.get("center_dy_px", 0.0))
+            x0 = (w - 1) / 2.0 + dx
+            y0 = (h - 1) / 2.0 + dy
+        elif "center_x_px" in obj and "center_y_px" in obj:
+            x0 = float(obj["center_x_px"])
+            y0 = float(obj["center_y_px"])
+        else:
+            x0 = None
+            y0 = None
+            
+        # Handle Missing R_m
+        if "curvature_radius_m" in sp:
+            R_m = float(sp["curvature_radius_m"])
+        elif "curvature_radius_m" in obj:
+             R_m = float(obj["curvature_radius_m"])
+        else:
+             R_m = None
         
         view = obj.get("view", {}) or {}
         view_protocol = "none"
@@ -147,13 +161,15 @@ def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path]
             mm = meas.get("measurability", None)
             if isinstance(mm, dict) and mm.get("bin") is not None:
                 meas_bin = str(mm.get("bin"))
+        
+        is_real = bool(obj.get("is_real", False))
 
         gt = GroundTruth(
             split=sys.intern(str(obj["split"])),
             index=int(obj["index"]),
-            R_m=float(sp["curvature_radius_m"]),
-            x0_px=float(x0),
-            y0_px=float(y0),
+            R_m=R_m,
+            x0_px=x0,
+            y0_px=y0,
             light_mode=sys.intern(str(sp.get("light_mode", "unknown"))),
             light_spectrum_id=sys.intern(spectrum_id),
             camera_mode=sys.intern(str(sp.get("camera_mode", "gray"))),
@@ -175,6 +191,7 @@ def _load_ground_truth(dataset_dir: Path, split: str, labels_dir: Optional[Path]
             domain_sensor_instance=sys.intern(dom_sensor_inst),
             domain_track=sys.intern(dom_track),
             measurability_bin=sys.intern(meas_bin),
+            is_real=is_real
         )
         result[gt.index] = gt
     
@@ -269,15 +286,24 @@ def _evaluate_group(
             continue
         
         # Curvature radius relative error
-        R_pred = float(pred["pred_R_m"])
-        rel_err = abs(R_pred - gt.R_m) / max(gt.R_m, 1e-12)
-        rel_errors.append(rel_err)
+        if gt.R_m is not None:
+            R_pred = float(pred["pred_R_m"])
+            rel_err = abs(R_pred - gt.R_m) / max(gt.R_m, 1e-12)
+            rel_errors.append(rel_err)
+        else:
+            R_pred = float(pred.get("pred_R_m", 0.0))
+            rel_err = -1.0 # Unknown
         
         # Center localization Euclidean error
-        x_pred = float(pred["pred_center_x_px"])
-        y_pred = float(pred["pred_center_y_px"])
-        center_err = np.hypot(x_pred - gt.x0_px, y_pred - gt.y0_px)
-        center_errors.append(center_err)
+        if gt.x0_px is not None and gt.y0_px is not None:
+            x_pred = float(pred["pred_center_x_px"])
+            y_pred = float(pred["pred_center_y_px"])
+            center_err = np.hypot(x_pred - gt.x0_px, y_pred - gt.y0_px)
+            center_errors.append(center_err)
+        else:
+            x_pred = float(pred.get("pred_center_x_px", 0.0))
+            y_pred = float(pred.get("pred_center_y_px", 0.0))
+            center_err = -1.0
         
         # Store per-sample error data
         if return_per_sample:
@@ -286,11 +312,12 @@ def _evaluate_group(
                 "R_rel_err": float(rel_err),
                 "center_px_err": float(center_err),
                 "pred_R_m": float(R_pred),
-                "gt_R_m": float(gt.R_m),
+                "gt_R_m": float(gt.R_m) if gt.R_m is not None else None,
                 "pred_center_x_px": float(x_pred),
                 "pred_center_y_px": float(y_pred),
-                "gt_center_x_px": float(gt.x0_px),
-                "gt_center_y_px": float(gt.y0_px),
+                "gt_center_x_px": float(gt.x0_px) if gt.x0_px is not None else None,
+                "gt_center_y_px": float(gt.y0_px) if gt.y0_px is not None else None,
+                "is_real": gt.is_real
             }
 
         # T3: ring radii sequence error (if provided)
@@ -574,6 +601,11 @@ def main() -> None:
         _group_and_eval(lambda gt: gt.domain_sensor_instance, "by_domain_sensor_instance")
         _group_and_eval(lambda gt: gt.domain_track, "by_domain_track")
         _group_and_eval(lambda gt: gt.measurability_bin, "by_measurability_bin")
+        
+        # Real-World Split
+        real_gts = [gt for gt in ground_truths if gt.is_real]
+        if real_gts:
+            split_report["by_real_world"] = _evaluate_group(real_gts, predictions, return_per_sample=False)
 
         report["splits"][split] = split_report
 

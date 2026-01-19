@@ -1,1 +1,0 @@
-from cnn_framework import run_dl_baseline; import argparse; parser = argparse.ArgumentParser(); parser.add_argument("--root", default="../../runs/vis512_final_benchmark"); parser.add_argument("--epochs", type=int, default=20); parser.add_argument("--mode", default="rgb"); args = parser.parse_args(); run_dl_baseline(args.root, "resnet18", epochs=args.epochs, mode=args.mode)

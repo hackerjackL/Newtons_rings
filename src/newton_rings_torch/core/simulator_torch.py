@@ -352,7 +352,30 @@ class NewtonRingsSimulatorTorch:
             I_linear = apply_illumination(I_linear, xx=xx, yy=yy, vignetting_strength=vig, gx=gx, gy=gy, radial=rad)
             I_linear = torch.clamp(I_linear, min=0.0)
             
+            # Chromatic Aberration: Scale blur sigma by wavelength deviation
+            # Assume sigma is defined at 550nm (green)
+            # Simple model: sigma(lambda) = sigma_0 * (1 + C * |lambda - 550nm|)
+            # Or physical: Blue light focuses closer (more blur if focus is at green), Red further.
+            # Let's use a simple V-shape centered at 550nm.
+            
+            # Wavelength map might be (B, 1, 1) or scalar
+            wl_ref = 550.0e-9
+            # Coefficient of CA: 0.5 means 50% more blur at 400nm/700nm compared to 550nm
+            ca_coeff = 2.0 
+            
+            # Ensure wavelength_m is broadcastable
+            wl_map = self._get_param_tensor(params, "wavelength_m")
+            if wl_map.ndim == 0: wl_map = wl_map.view(1, 1, 1)
+            elif wl_map.ndim == 1: wl_map = wl_map.view(-1, 1, 1)
+            
+            # Deviation ratio
+            dev = torch.abs(wl_map - wl_ref) / wl_ref
+            ca_factor = 1.0 + ca_coeff * dev
+            
             sigma = self._get_param_tensor(params, "blur_sigma_px", 0.0)
+            # Apply CA factor
+            sigma = sigma * ca_factor
+            
             psf_model = str(params.get("psf_model", "gaussian"))
             airy_r0 = self._get_param_tensor(params, "airy_first_zero_px", 2.2)
             

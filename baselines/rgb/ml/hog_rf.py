@@ -1,1 +1,0 @@
-from ml_framework import run_ml_baseline; import argparse; parser = argparse.ArgumentParser(); parser.add_argument("--root", required=True); parser.add_argument("--save_dir", default="runs/ml_default"); args = parser.parse_args(); run_ml_baseline(args.root, "hog", "rf", save_dir=args.save_dir)
