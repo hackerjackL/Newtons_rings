@@ -70,135 +70,115 @@ class NewtonRingsDataset(Dataset):
         self._load_samples(domain_filter)
         
     def _load_samples(self, domain_filter):
-        # Look for labels/{split}.jsonl
-        label_file = os.path.join(self.root_dir, "labels", f"{split}.jsonl")
-        
-        # If not found, try without labels subdir (legacy)
-        if not os.path.exists(label_file):
-             label_file = os.path.join(self.root_dir, f"{self.split}.jsonl")
-             
-        if not os.path.exists(label_file):
-            print(f"Warning: Label file {label_file} not found.")
+        label_dir = os.path.join(self.root_dir, "labels")
+        label_files = []
+
+        v4_pattern = f"*_{self.split}.jsonl"
+        if os.path.isdir(label_dir):
+            label_files = [os.path.join(label_dir, p) for p in os.listdir(label_dir) if p.endswith(f"_{self.split}.jsonl")]
+
+        legacy = os.path.join(label_dir, f"{self.split}.jsonl")
+        if os.path.exists(legacy):
+            label_files = [legacy]
+
+        if not label_files:
+            legacy2 = os.path.join(self.root_dir, f"{self.split}.jsonl")
+            if os.path.exists(legacy2):
+                label_files = [legacy2]
+
+        if not label_files:
+            print(f"Warning: No label files found for split={self.split} under {label_dir}")
             return
 
-        with open(label_file, "r") as f:
-            lines = f.readlines()
-            
-        for i, line in enumerate(lines):
-            try:
-                item = json.loads(line)
-                
-                # Check domain filter
-                domain_name = item.get('domain', {}).get('track', 'unknown')
-                # Actually domain structure is complex. Let's use simplified domain name if available.
-                # Or just use the 'domain' field if it's a string.
-                if isinstance(item.get('domain'), str):
-                    domain_name = item['domain']
-                
-                if domain_filter and domain_name != domain_filter:
+        for label_file in sorted(label_files):
+            with open(label_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+
+            for i, line in enumerate(lines):
+                if not line.strip():
                     continue
-                    
-                # Construct image path
-                # mode 'rgb' -> images_srgb/
-                # mode 'raw' -> images_raw/
-                
-                sub_dir = "images_srgb"
-                ext = ".png"
-                
-                if 'raw' in self.mode:
-                    sub_dir = "images_raw"
-                    # Raw might be .png (16-bit) or .npy
-                    # Simulator outputs .png for 16-bit
-                
-                # Filename from item
-                # item['image_path'] might be relative or absolute
-                # usually it's "images_srgb/00000.png" or just "00000.png"
-                
-                # Let's rely on 'filename' or 'id'
-                fname = item.get('filename')
-                if not fname:
-                    fname = f"{item['index']:05d}.png"
-                
-                # If fname contains directory, use it
-                if "/" in fname:
-                    full_path = os.path.join(self.root_dir, fname)
-                else:
-                    full_path = os.path.join(self.root_dir, sub_dir, fname)
-                    
-                # For 'raw', we might need to change folder if json points to srgb
-                if 'raw' in self.mode and 'images_srgb' in full_path:
-                    full_path = full_path.replace('images_srgb', 'images_raw')
-                
-                if not os.path.exists(full_path):
-                    # Try alternative extension
-                    if full_path.endswith(".png"):
-                        alt = full_path.replace(".png", ".npy")
-                        if os.path.exists(alt):
-                            full_path = alt
-                        else:
-                            # print(f"File not found: {full_path}")
-                            continue
+                try:
+                    item = json.loads(line)
+
+                    split_name = str(item.get("split", ""))
+                    if "/" in split_name:
+                        domain_name, split_type = split_name.split("/", 1)
                     else:
+                        domain_name, split_type = "unknown", self.split
+
+                    if split_type != self.split:
                         continue
-                        
-                # Extract Target: Curvature Radius
-                # For real data, target might be optional or in a different field
-                if 'sim_params' in item and 'curvature_radius_m' in item['sim_params']:
-                    target = float(item['sim_params']['curvature_radius_m'])
-                elif 'curvature_radius_m' in item:
-                    target = float(item['curvature_radius_m'])
-                else:
-                    # If no target R, use -1.0 or similar to indicate "unknown"
-                    # But for regression training, we typically skip or use dummy?
-                    # If split is 'test', we might want to load it anyway for prediction.
-                    target = -1.0
-                
-                # Extract Physics Params
-                sim_params = item.get('sim_params', {})
-                params_flat = item.get('params_flat', {})
-                wavelength = float(sim_params.get('wavelength_m', 550e-9))
-                n_index = float(sim_params.get('refractive_index', 1.0))
-                
-                # Calculate absolute center from relative offsets
-                # Default to image center (256, 256) for 512x512 images
-                # For real data, we might have absolute center directly
-                if 'center_x_px' in item and 'center_y_px' in item:
-                    center_x = float(item['center_x_px'])
-                    center_y = float(item['center_y_px'])
-                else:
-                    dx = float(params_flat.get('center_dx_px', 0.0))
-                    dy = float(params_flat.get('center_dy_px', 0.0))
-                    center_x = 256.0 + dx
-                    center_y = 256.0 + dy
-                
-                meta = {
-                    'domain': domain_name,
-                    'target_m': target,
-                    'wavelength': wavelength,
-                    'n_index': n_index,
-                    'center_x': center_x,
-                    'center_y': center_y,
-                    'pixel_size': item.get('pixel_size_m', params_flat.get('pixel_size_m', 5.0e-6)),
-                    'visibility': float(sim_params.get('visibility', 0.5)),
-                    'read_noise_e': float(sim_params.get('read_noise_e', 5.0)),
-                    'blur_sigma_px': float(sim_params.get('blur_sigma_px', 1.0)),
-                    'is_real': bool(item.get('is_real', False))
-                }
-                
-                # Filter invalid targets for training to avoid pollution
-                if self.split in ['train', 'val'] and target <= 0:
+
+                    if domain_filter and domain_name != domain_filter:
+                        continue
+
+                    images = item.get("images", {}) or {}
+                    if "raw" in self.mode:
+                        rel = images.get("raw", None)
+                    else:
+                        rel = images.get("srgb", item.get("image", None))
+
+                    if not rel:
+                        continue
+
+                    full_path = os.path.join(self.root_dir, str(rel))
+                    if not os.path.exists(full_path):
+                        if full_path.endswith(".png"):
+                            alt = full_path.replace(".png", ".npy")
+                            if os.path.exists(alt):
+                                full_path = alt
+                            else:
+                                continue
+                        else:
+                            continue
+
+                    if "sim_params" in item and "curvature_radius_m" in item["sim_params"]:
+                        target = float(item["sim_params"]["curvature_radius_m"])
+                    elif "curvature_radius_m" in item:
+                        target = float(item["curvature_radius_m"])
+                    else:
+                        target = -1.0
+
+                    sim_params = item.get("sim_params", {})
+                    params_flat = item.get("params_flat", {})
+                    wavelength = float(sim_params.get("wavelength_m", 550e-9))
+                    n_index = float(sim_params.get("refractive_index", 1.0))
+
+                    if "center_x_px" in item and "center_y_px" in item:
+                        center_x = float(item["center_x_px"])
+                        center_y = float(item["center_y_px"])
+                    else:
+                        dx = float(sim_params.get("center_dx_px", params_flat.get("center_dx_px", 0.0)))
+                        dy = float(sim_params.get("center_dy_px", params_flat.get("center_dy_px", 0.0)))
+                        center_x = 256.0 + dx
+                        center_y = 256.0 + dy
+
+                    meta = {
+                        "domain": domain_name,
+                        "target_m": target,
+                        "wavelength": wavelength,
+                        "n_index": n_index,
+                        "center_x": center_x,
+                        "center_y": center_y,
+                        "pixel_size": float(sim_params.get("pixel_size_m", item.get("pixel_size_m", params_flat.get("pixel_size_m", 5.0e-6)))),
+                        "visibility": float(sim_params.get("visibility", 0.5)),
+                        "read_noise_e": float(sim_params.get("read_noise_e", 5.0)),
+                        "blur_sigma_px": float(sim_params.get("blur_sigma_px", 1.0)),
+                        "is_real": bool(item.get("is_real", False)),
+                    }
+
+                    if self.split in ["train", "val"] and target <= 0:
+                        continue
+
+                    self.samples.append((full_path, target, meta))
+                except (json.JSONDecodeError, KeyError, FileNotFoundError) as e:
+                    print(f"[Warning] Failed to load sample at {label_file}:{i}: {e}")
                     continue
-                
-                self.samples.append((full_path, target, meta))
-            except (json.JSONDecodeError, KeyError, FileNotFoundError) as e:
-                print(f"[Warning] Failed to load sample at {label_file}:{i}: {e}")
-                continue
-            except Exception as e:
-                # Log unexpected errors fully
-                import traceback
-                traceback.print_exc()
-                print(f"[Error] Unexpected error at {label_file}:{i}: {e}")
-                continue
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    print(f"[Error] Unexpected error at {label_file}:{i}: {e}")
+                    continue
 
     def __len__(self):
         return len(self.samples)

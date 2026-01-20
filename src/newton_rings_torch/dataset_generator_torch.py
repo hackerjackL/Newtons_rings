@@ -362,16 +362,46 @@ def _validate_config_keys(cfg: Dict[str, Any]) -> None:
     """
     Validate top-level and critical second-level keys in config to catch typos.
     """
-    ALLOWED_TOP = {"image", "dataset", "sampling", "light", "camera", "optics", "params", "constraints", "seed"}
+    ALLOWED_TOP = {
+        "version",
+        "output_dir",
+        "seed",
+        "image",
+        "dataset",
+        "sampling",
+        "params",
+        "constraints",
+        "light",
+        "camera",
+        "optics",
+        "isp",
+        "ood_overrides",
+        "ood_camera_overrides",
+        "ood_light_overrides",
+        "ood_optics_overrides",
+    }
     ALLOWED_IMAGE = {"width", "height", "pixel_size_m", "bit_depth", "gamma"}
-    ALLOWED_DATASET = {"num_train", "num_val", "num_test", "named_splits", "domains", "save_layer", "save_gt_maps", "tracks", "domain_overrides"}
+    ALLOWED_DATASET = {
+        "name",
+        "description",
+        "tracks",
+        "domains",
+        "domain_overrides",
+        "num_train",
+        "num_val",
+        "num_test",
+        "named_splits",
+        "split_policy",
+        "split_overrides",
+        "sequence",
+        "save_layer",
+        "save_gt_maps",
+    }
     
     # Check top level
     unknown_top = set(cfg.keys()) - ALLOWED_TOP
     if unknown_top:
-        print(f"[Warning] Unknown top-level config keys found: {unknown_top}. Typo?")
-        # Strict mode: raise error? For now, warning is safer unless we are sure allowed list is complete.
-        # But user asked for robustness. Let's error on critical sections.
+        raise ValueError(f"Unknown top-level config keys: {unknown_top}. Allowed: {sorted(ALLOWED_TOP)}")
         
     # Check image section
     if "image" in cfg:
@@ -383,5 +413,4 @@ def _validate_config_keys(cfg: Dict[str, Any]) -> None:
     if "dataset" in cfg:
         unknown_ds = set(cfg["dataset"].keys()) - ALLOWED_DATASET
         if unknown_ds:
-             # Just warn here because dataset config evolves often
-             print(f"[Warning] Unknown keys in 'dataset' config: {unknown_ds}")
+             raise ValueError(f"Unknown keys in 'dataset' config: {unknown_ds}. Allowed: {sorted(ALLOWED_DATASET)}")
