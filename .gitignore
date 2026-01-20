@@ -22,7 +22,7 @@ datasets/
 *.npz
 out/
 runs/
-result/
+results/
 # Large files
 
 *.zip
