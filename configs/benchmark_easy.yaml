@@ -10,7 +10,7 @@ image:
 
 dataset:
   name: "newton_rings_benchmark_easy"
-  description: "Easy benchmark (Full Scale) with relaxed center offset (±10px)"
+  description: "Easy benchmark (Full Scale) with centered rings (0px offset)"
   tracks: [srgb, raw]
   domains:
     industrial_sodium:
@@ -77,13 +77,13 @@ dataset:
         white_num_samples: 31
         intensity_base: {min: 0.02, max: 0.03}
         visibility: {min: 0.3, max: 0.8}
-        read_noise_e: {min: 10.0, max: 20.0}
-        blur_sigma_px: {min: 1.5, max: 2.5}
-        vignetting_strength: {min: 0.4, max: 0.8}
+        read_noise_e: {min: 8.0, max: 15.0}
+        blur_sigma_px: {min: 1.2, max: 2.0}
+        vignetting_strength: {min: 0.1, max: 0.4}
         occlusion:
-            probability: 0.9
-            num_blobs: {min: 3, max: 8}
-            radius_px: {min: 30, max: 80}
+            probability: 0.0
+            num_blobs: {min: 2, max: 5}
+            radius_px: {min: 20, max: 60}
         isp_auto_exposure: true
     precision_mono:
       light: {mode: monochrome}
@@ -118,13 +118,13 @@ params:
   t0_m: {min: 0.0, max: 50.0e-9}
   phase_offset_rad: {min: 0.0, max: 6.28318}
   visibility: {min: 0.1, max: 1.0}
-  center_dx_px: {min: -10.0, max: 10.0}
-  center_dy_px: {min: -10.0, max: 10.0}
+  center_dx_px: {min: 0.0, max: 0.0}
+  center_dy_px: {min: 0.0, max: 0.0}
   tilt_x: {min: -0.00005, max: 0.00005}
   tilt_y: {min: -0.00005, max: 0.00005}
-  read_noise_e: {min: 1.0, max: 20.0}
-  vignetting_strength: {min: 0.0, max: 0.3}
-  blur_sigma_px: {min: 0.5, max: 2.0}
+  read_noise_e: {min: 1.0, max: 15.0}
+  vignetting_strength: {min: 0.0, max: 0.2}
+  blur_sigma_px: {min: 0.5, max: 1.5}
   photons_per_pixel: {min: 1500, max: 2500}
   dark_offset: {min: 0.0, max: 0.0}
   saturation_level: {min: 1.0, max: 1.0}
