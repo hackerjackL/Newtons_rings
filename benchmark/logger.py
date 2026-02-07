@@ -12,10 +12,15 @@ class BenchmarkLogger:
     Mimics Ultralytics style: creates runs/exp_name/ directory,
     saves results.csv, args.yaml, and supports plotting.
     """
-    def __init__(self, project_root: str, name: str = "exp", config: Dict[str, Any] = None):
+    def __init__(self, project_root: str, name: str = "exp", config: Dict[str, Any] = None, save_dir: str = None):
         self.project_root = Path(project_root)
         self.name = name
-        self.save_dir = self._increment_path(self.project_root / "runs" / name)
+        
+        if save_dir:
+            self.save_dir = Path(save_dir)
+        else:
+            self.save_dir = self._increment_path(self.project_root / "runs" / name)
+            
         self.save_dir.mkdir(parents=True, exist_ok=True)
         
         self.csv_file = self.save_dir / "results.csv"

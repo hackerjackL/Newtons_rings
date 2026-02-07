@@ -74,54 +74,61 @@ def template_matching_analysis(img, wavelength, n_index, pixel_size, R_candidate
             
     return best_R
 
-def run_baseline(dataset_root, split="test", save_dir="runs/classical_template"):
-    print(f"Running Template Matching Baseline on {split} set...")
+def run_baseline(dataset_root, split="test", save_dir="runs/classical_template", mode="rgb", use_physics=True):
+    print(f"Running Template Matching Baseline on {split} set (Mode: {mode}, Physics: {use_physics})...")
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     
-    dataset = NewtonRingsDataset(dataset_root, split=split, mode="rgb")
-    
-    # Define search space for R (e.g. 0.2m to 1.0m)
-    # Coarse search then fine search could be better, but let's do simple grid
-    R_grid = np.linspace(0.1, 1.2, 50) 
-    
+    dataset = NewtonRingsDataset(dataset_root, split=split, mode=mode)
     y_true, y_pred, domains = [], [], []
+    
+    # R candidates for template search (in meters)
+    R_candidates = np.linspace(0.05, 2.5, 100)
     
     for i in tqdm(range(len(dataset))):
         img, target, meta = dataset[i]
+        
+        # Determine wavelength and n_index based on use_physics
+        wavelength = meta['wavelength'] if use_physics else 550e-9
+        n_index = meta['n_index'] if use_physics else 1.0
+        
         val = template_matching_analysis(
             np.array(img),
-            meta['wavelength'],
-            meta['n_index'],
+            wavelength,
+            n_index,
             meta['pixel_size'],
-            R_grid
+            R_candidates
         )
         if np.isfinite(val):
             y_pred.append(val)
             y_true.append(meta['target_m'])
             domains.append(meta['domain'])
             
-    y_true = np.array(y_true)
-    y_pred = np.array(y_pred)
-    domains = np.array(domains)
-    
+    y_true, y_pred, domains = np.array(y_true), np.array(y_pred), np.array(domains)
+    if len(y_pred) == 0:
+        print("No valid predictions.")
+        return
+
     metrics = calculate_metrics(y_true, y_pred)
     print_metrics(metrics)
     
-    # Save
     results = {
-        "method": "Template Matching",
+        "method": "template",
+        "mode": mode,
+        "use_physics": use_physics,
         "metrics": metrics
     }
-    with open(save_dir / "metrics.json", "w") as f:
+    with open(save_dir / f"metrics_{mode}.json", "w") as f:
         json.dump(results, f, indent=4)
-        
-    plot_scatter(y_true, y_pred, domains, str(save_dir), "Template Matching")
+    plot_scatter(y_true, y_pred, domains, str(save_dir), f"Template Matching ({mode}, Physics={use_physics})")
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", required=True)
+    parser.add_argument("--dataset_root", required=True)
     parser.add_argument("--split", default="test")
+    parser.add_argument("--mode", default="rgb", choices=["rgb", "raw"])
+    parser.add_argument("--save_dir", default="runs/classical_template")
+    parser.add_argument("--use_physics", action="store_true", help="Use sample-specific wavelength and n_index")
     args = parser.parse_args()
-    run_baseline(args.root, args.split)
+    run_baseline(args.dataset_root, args.split, args.save_dir, args.mode, args.use_physics)

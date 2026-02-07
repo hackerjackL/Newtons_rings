@@ -28,13 +28,74 @@ def preprocess_gray(img_input):
         
     # Ensure uint8 for CLAHE and other OpenCV functions
     if gray.dtype != np.uint8:
-        # Normalize to 0-255
-        gray = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+        # Normalize to 0-255 using percentile clipping for better contrast
+        p2, p98 = np.percentile(gray, (2, 98))
+        gray_clipped = np.clip(gray, p2, p98)
+        gray = cv2.normalize(gray_clipped, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
         
     # CLAHE
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
     gray = clahe.apply(gray)
     return gray
+
+def polar_unwarp(img, center_x, center_y, max_radius=None):
+    """
+    Transform image to polar coordinates (r, theta).
+    This turns concentric circles into vertical/horizontal lines.
+    """
+    h, w = img.shape[:2]
+    if max_radius is None:
+        max_radius = min(h, w) // 2
+        
+    # rows: radius, cols: angle
+    # We use 360 or 720 angles
+    polar_img = cv2.warpPolar(img, (max_radius, 360), (center_x, center_y), max_radius, cv2.WARP_POLAR_LINEAR)
+    return polar_img
+
+def feat_polar_stats(img, center_x, center_y):
+    """
+    Extract features from polar unwrapped image.
+    Highly effective for concentric fringe patterns.
+    """
+    # Safety: ensure no NaN/Inf in input
+    img = np.nan_to_num(img, nan=0.0, posinf=1.0, neginf=0.0)
+    
+    # 1. Polar Transform
+    polar = polar_unwarp(img, center_x, center_y)
+    
+    # Safety: warpPolar can sometimes produce artifacts
+    polar = np.nan_to_num(polar, nan=0.0, posinf=1.0, neginf=0.0)
+    
+    # 2. Mean across angles (Radial Profile)
+    # polar shape is (360, max_radius), so axis=0 averages over angles
+    radial_profile = np.mean(polar, axis=0)
+    
+    # 3. Frequency Analysis on 1D Profile (FFT of the profile)
+    n = len(radial_profile)
+    if n < 2:
+        return np.zeros(68) # 4 stats + 64 mag
+        
+    f = np.fft.rfft(radial_profile - np.mean(radial_profile))
+    mag = np.abs(f)
+    
+    # Resample to fixed size
+    if len(mag) > 0:
+        mag_resampled = cv2.resize(mag.reshape(1, -1), (64, 1), interpolation=cv2.INTER_LINEAR).flatten()
+    else:
+        mag_resampled = np.zeros(64)
+    
+    # 4. Statistical features of the profile
+    # Use nan-safe versions just in case
+    stats = np.array([
+        np.nanmean(radial_profile), 
+        np.nanstd(radial_profile), 
+        np.nanmax(radial_profile),
+        np.argmax(radial_profile) / n if n > 0 else 0.0
+    ])
+    
+    # Final safety check
+    feat = np.hstack([stats, mag_resampled])
+    return np.nan_to_num(feat, nan=0.0, posinf=1.0, neginf=0.0)
 
 def feat_hog(gray):
     """Histogram of Oriented Gradients"""
@@ -107,3 +168,56 @@ def feat_fft_stats(gray):
     
     # Resample to fixed size
     return radial_profile[:64] # First 64 frequency bins
+
+from sklearn.preprocessing import StandardScaler
+import numpy as np
+
+class SeparateScaler:
+    """
+    Academic Grade Scaler:
+    Separately scales image features and physics features to ensure 
+    physics signals are not drowned out by high-dimensional image features.
+    """
+    def __init__(self):
+        self.img_scaler = StandardScaler()
+        self.phy_scaler = StandardScaler()
+        self.has_physics = False
+
+    def fit(self, X, physics_dim=2):
+        if physics_dim > 0 and X.shape[1] > physics_dim:
+            # Assume physics features are the last N columns
+            self.img_scaler.fit(X[:, :-physics_dim])
+            self.phy_scaler.fit(X[:, -physics_dim:])
+            self.has_physics = True
+        else:
+            self.img_scaler.fit(X)
+            self.has_physics = False
+        return self
+
+    def transform(self, X, physics_dim=2):
+        if self.has_physics and physics_dim > 0:
+            x_img = self.img_scaler.transform(X[:, :-physics_dim])
+            x_phy = self.phy_scaler.transform(X[:, -physics_dim:])
+            return np.hstack([x_img, x_phy])
+        else:
+            return self.img_scaler.transform(X)
+
+from sklearn.svm import SVR
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.neighbors import KNeighborsRegressor
+from xgboost import XGBRegressor
+from sklearn.linear_model import Ridge
+
+def get_regressor(model_name):
+    if model_name == "svr":
+        return SVR(kernel='rbf', C=100, gamma='scale')
+    elif model_name == "rf":
+        return RandomForestRegressor(n_estimators=100, n_jobs=-1, random_state=42)
+    elif model_name == "knn":
+        return KNeighborsRegressor(n_neighbors=5, n_jobs=-1)
+    elif model_name == "xgb":
+        return XGBRegressor(n_estimators=100, learning_rate=0.1, n_jobs=-1, random_state=42)
+    elif model_name == "ridge":
+        return Ridge(alpha=1.0)
+    else:
+        raise ValueError(f"Unknown ML model: {model_name}")

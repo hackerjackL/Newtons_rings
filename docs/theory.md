@@ -1,110 +1,79 @@
-# Physical Theory and Simulation Model
+# Forward Physical Imaging Model
 
-This document details the physics-based simulation engine used in **Newtons_rings**. The simulator implements a **Three-Layer Complexity Model (L0-L2)** to generate high-fidelity synthetic data, covering the entire pipeline from physical interference to digital sensor formation.
-
-## Overview: The L0-L2 Model
-
-The simulation is divided into three distinct layers, each handling a specific stage of the imaging process:
-
-| Layer | Name | Responsibility | Key Physics |
-| :--- | :--- | :--- | :--- |
-| **L0** | **Physics Layer** | Ideal interference pattern generation | Wave optics, OPD, Phase, Spectrum |
-| **L1** | **Optics Layer** | Optical system effects | PSF Blur, Vignetting, Aberrations |
-| **L2** | **Sensor Layer** | Digital image formation | Shot Noise, Read Noise, Bayer CFA, ISP |
+The **Newtons_rings** simulator implements a comprehensive forward physical imaging model that characterizes the transition from wave-optics interference to digital image formation. The methodology is structured into three fundamental stages: **Interference Physics**, **Optical Propagation**, and **Digital Acquisition**.
 
 ---
 
-## L0: Physics Layer (Interference)
+## 1. Wave Interference Physics
 
-The core of the simulation is the generation of Newton's rings interference patterns based on wave optics.
+The core signal is generated based on the interference of polychromatic light within the air gap formed between a planoconvex lens and a flat glass plate.
 
-### 1. Optical Path Difference (OPD)
-For a planoconvex lens of radius $R$ placed on a flat surface, the air gap thickness $t(r)$ at a radial distance $r$ is approximated by:
+### 1.1 Optical Path Difference (OPD)
+For a lens with a curvature radius $R$ (the target variable), the thickness of the air gap $t(r)$ at a radial distance $r$ from the contact point is defined by the paraxial approximation:
 
-$$ t(r) \approx \frac{r^2}{2R} $$
+$$ t(r, \theta) = t_0 + \frac{r^2}{2R} + \text{tilt}(r, \theta) $$
 
-The optical path difference (OPD) between the reflected rays from the curved lens surface and the flat glass plate is:
+where $t_0$ is the minimum gap thickness and the tilt term accounts for off-axis alignment. In cases of astigmatism, $R$ is decomposed into orthogonal components $R_x$ and $R_y$.
 
-$$ \Delta = 2 n t(r) + \frac{\lambda}{2} $$
+### 1.2 Interference Intensity
+The local intensity $I$ for a specific wavelength $\lambda$ is governed by the two-beam interference equation:
 
-where:
-*   $n$: Refractive index of the medium (air gap).
-*   $\lambda/2$: Phase shift due to reflection at the air-glass interface (hard/soft boundary).
+$$ I(r, \lambda) = I_{base} + I_{contrast} \cdot \left[ 1 + V \cdot \cos\left( \frac{4\pi n t(r)}{\lambda} + \phi_0 \right) \right] $$
 
-### 2. Interference Intensity
-The intensity $I(r, \lambda)$ for a specific wavelength $\lambda$ is given by the two-beam interference equation:
+*   **$V$ (Visibility)**: Represents the fringe contrast, modulated by the temporal coherence of the light source.
+*   **$\phi_0$**: The phase shift (half-wave loss) occurring at the air-glass interface.
+*   **$n$**: The refractive index of the medium (air).
 
-$$ I(r, \lambda) = I_0 \left[ 1 + V \cos\left( \frac{4\pi n t(r)}{\lambda} + \pi \right) \right] $$
+### 1.3 Polychromatic Spectral Integration
+To simulate realistic light sources (e.g., LEDs, Halogen), the simulator performs integration over the Spectral Power Distribution (SPD) $S(\lambda)$ and the sensor's spectral sensitivity $Q(\lambda)$:
 
-*   $V$: Visibility (fringe contrast), affected by coherence and surface reflectivity.
-*   $\pi$: The phase shift term.
+$$ I_{total}(r) = \int_{\Lambda} S(\lambda) \cdot I(r, \lambda) \cdot Q(\lambda) \cdot e^{-\left(\frac{\Delta L}{\ell_c}\right)^2} \, d\lambda $$
 
-### 3. Broadband Integration (Polychromatic Light)
-For broadband light sources (e.g., White LED, Halogen), the simulator integrates intensity across the visible spectrum (approx. 400nm - 700nm):
-
-$$ I_{total}(r) = \int S(\lambda) \cdot I(r, \lambda) \cdot C(\lambda) \, d\lambda $$
-
-*   $S(\lambda)$: Spectral power distribution (SPD) of the light source.
-*   $C(\lambda)$: Camera spectral sensitivity function (Quantum Efficiency).
-
-**Implementation Note:**
-This integration is numerically approximated using `torch.sum` over discrete wavelength channels (typically 3-31 samples depending on configuration).
+The exponential term models the coherence decay as the OPD increases relative to the coherence length $\ell_c$. This integration is implemented via high-precision numerical summation over discrete wavelength samples.
 
 ---
 
-## L1: Optics Layer (Imaging System)
+## 2. Optical Propagation and Aberrations
 
-This layer simulates the imperfections of the optical system before the light hits the sensor.
+The ideal interference pattern is further modulated by the characteristics of the imaging system.
 
-### 1. Point Spread Function (PSF)
-The ideal intensity map is convolved with a PSF to simulate defocus and diffraction limits:
+### 2.1 Point Spread Function (PSF) Modulation
+Defocus, diffraction limits, and optical scattering are modeled by convolving the ideal intensity with a spatially-invariant PSF:
 
-$$ I_{blurred} = I_{ideal} * \text{PSF} $$
+$$ I_{optical} = I_{total} * \text{PSF}(\sigma_{blur}) $$
 
-Supported PSF models:
-*   **Gaussian**: Standard approximation for general defocus.
-*   **Airy Disk**: Physically accurate diffraction model (future support).
+The simulator supports **Gaussian** kernels for general blur and **Airy Disk** models for diffraction-limited systems.
 
-### 2. Vignetting
-Light fall-off towards the edges of the image is modeled using a $\cos^4(\theta)$ approximation or radial polynomial falloff:
+### 2.2 Chromatic Aberration (CA)
+Wavelength-dependent defocus is modeled by scaling the PSF width $\sigma$ based on the deviation from the reference wavelength (typically 550nm):
 
-$$ I_{vignetted}(x, y) = I_{blurred}(x, y) \cdot M_{vig}(x, y) $$
+$$ \sigma(\lambda) = \sigma_0 \cdot (1 + \kappa_{CA} \cdot \frac{|\lambda - \lambda_{ref}|}{\lambda_{ref}}) $$
 
-### 3. Geometry & Aberrations
-*   **Astigmatism**: Modeled by allowing different curvature radii $R_x, R_y$ along orthogonal axes.
-*   **Tilt**: Simulates the lens being slightly off-axis, transforming circular rings into ellipses or shifting the center.
+### 2.3 Illumination Non-uniformity
+Vignetting and gradient illumination are applied to simulate non-ideal light field distributions:
 
----
+$$ I_{field}(x, y) = I_{optical}(x, y) \cdot \mathcal{A}(x, y) $$
 
-## L2: Sensor Layer (Digital Formation)
-
-This layer converts the continuous optical signal into discrete digital numbers (DN), modeling the camera sensor electronics.
-
-### 1. Photon Shot Noise (Poisson)
-The arrival of photons is a quantum process modeled by Poisson statistics. The signal is scaled to photon counts before noise addition:
-
-$$ N_{photons} \sim \text{Poisson}(I_{optical} \cdot t_{exp} \cdot \text{Gain}) $$
-
-### 2. Read Noise (Gaussian)
-Electronic noise from the sensor readout circuitry is added:
-
-$$ N_{read} \sim \mathcal{N}(0, \sigma_{read}^2) $$
-
-### 3. Bayer CFA & Demosaicing
-*   **Mosaic**: The sensor captures only one color channel per pixel (R, G, G, B pattern).
-*   **Demosaicing**: A bilinear or high-quality interpolation algorithm reconstructs the full RGB image.
-
-### 4. Image Signal Processor (ISP)
-The raw sensor data undergoes a pipeline to produce the final sRGB image:
-*   **White Balance**: Gains applied to R and B channels.
-*   **Color Correction Matrix (CCM)**: Maps sensor RGB to sRGB color space.
-*   **Gamma Correction**: Non-linear tone mapping (typically $\gamma=2.2$).
-*   **Quantization**: Rounding to 8-bit integers (0-255).
+where $\mathcal{A}$ accounts for radial fall-off and linear gradients.
 
 ---
 
-## Physical Constraints & Assumptions
+## 3. Digital Acquisition and Noise Modeling
 
-1.  **Paraxial Approximation**: The simulator assumes small angles (paraxial region), valid for typical Newton's rings setups.
-2.  **No Multiple Reflections**: Only the primary interference (two-beam) is modeled; Fabry-Perot effects are neglected (valid for low-reflectivity surfaces).
-3.  **Dispersion**: Currently, refractive index $n$ is treated as constant across wavelengths in the standard model (can be extended).
+The final stage simulates the conversion of the optical signal into digital units (DN) through a camera sensor and Image Signal Processor (ISP).
+
+### 3.1 Sensor Physics
+The conversion follows a Poisson-Gaussian noise model:
+
+$$ \text{DN}(x, y) = \text{Quantize} \left( \frac{\text{Poisson}(\Phi \cdot I_{field}) + \mathcal{N}(0, \sigma_{read}^2)}{\text{Gain}} + \text{BlackLevel} \right) $$
+
+*   **$\Phi$**: Photons per pixel, representing the exposure level.
+*   **$\sigma_{read}$**: Sensor read noise.
+*   **Quantize**: Analog-to-Digital Conversion (ADC) simulated at various bit depths (e.g., 12-bit).
+
+### 3.2 ISP Pipeline
+For sRGB output, the raw signal undergoes:
+1.  **Demosaicing**: Reconstruction of full color from Bayer mosaic.
+2.  **Color Space Mapping**: Application of Color Correction Matrices (CCM).
+3.  **Tone Mapping**: Gamma correction ($\gamma = 2.2$) and dynamic range compression.
+4.  **Occlusion**: Random structural masking (35% probability in Hard level) to simulate dust or physical obstructions.

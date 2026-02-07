@@ -373,6 +373,12 @@ class NewtonRingsSimulatorTorch:
             ca_factor = 1.0 + ca_coeff * dev
             
             sigma = self._get_param_tensor(params, "blur_sigma_px", 0.0)
+            # Fix: Ensure sigma is (B, 1, 1) before multiplying with ca_factor (B, 1, 1)
+            if sigma.ndim == 1:
+                sigma = sigma.view(-1, 1, 1)
+            elif sigma.ndim == 0:
+                sigma = sigma.view(1, 1, 1)
+                
             # Apply CA factor
             sigma = sigma * ca_factor
             
@@ -494,12 +500,19 @@ class NewtonRingsSimulatorTorch:
                     # Robust AE: Use quantile instead of max to avoid hot pixel issues.
                     target_level = 0.9
                     
-                    if rgb_lin.ndim == 4:
-                        flat = rgb_lin.view(rgb_lin.shape[0], -1)
-                        # Use torch.quantile for robustness
-                        p98 = torch.quantile(flat, 0.98, dim=1).view(-1, 1, 1, 1)
-                    elif rgb_lin.ndim == 3:
-                        p98 = torch.quantile(rgb_lin, 0.98)
+                    # Subsample to avoid "quantile() input tensor is too large" error and speed up.
+                    # 4x4 subsampling is enough for statistical robustness.
+                    if rgb_lin.ndim >= 3:
+                        # Take every 4th pixel in H and W
+                        sub = rgb_lin[..., ::4, ::4]
+                        # Flatten H, W, C dimensions
+                        flat = sub.reshape(sub.shape[0], -1)
+                        # p98 shape: (B, 1, 1, 1) or (B, 1, 1)
+                        p98 = torch.quantile(flat, 0.98, dim=1)
+                        
+                        # Reshape for broadcasting
+                        for _ in range(rgb_lin.ndim - 1):
+                            p98 = p98.unsqueeze(-1)
                     else:
                         p98 = torch.max(rgb_lin)
                         

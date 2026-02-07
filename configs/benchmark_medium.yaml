@@ -5,12 +5,12 @@ seed: 42
 image:
   width: 512
   height: 512
-  pixel_size_m: 5.0e-6
+  pixel_size_m: 10.0e-6
   bit_depth: 8
 
 dataset:
   name: "newton_rings_benchmark_medium"
-  description: "Medium benchmark (Intermediate difficulty) with moderate center offset (±35px)"
+  description: "Medium benchmark: Moderate noise, blur and center offset (±35px)"
   tracks: [srgb, raw]
   domains:
     industrial_sodium:
@@ -47,9 +47,9 @@ dataset:
         wavelength_m: {min: 580.0e-9, max: 600.0e-9}
         center_dx_px: {min: -25, max: 25}
         center_dy_px: {min: -25, max: 25}
-        visibility: {min: 0.4, max: 0.8}
-        read_noise_e: {min: 5.0, max: 15.0}
-        blur_sigma_px: {min: 1.0, max: 1.5}
+        visibility: {min: 0.7, max: 0.9}
+        read_noise_e: {min: 1.0, max: 4.0}
+        blur_sigma_px: {min: 0.5, max: 1.0}
     scientific_red:
       light: {mode: monochrome}
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
@@ -57,9 +57,9 @@ dataset:
         wavelength_m: {min: 620.0e-9, max: 680.0e-9}
         center_dx_px: {min: -30, max: 30}
         center_dy_px: {min: -30, max: 30}
-        visibility: {min: 0.3, max: 0.7}
-        read_noise_e: {min: 10.0, max: 25.0}
-        blur_sigma_px: {min: 1.2, max: 2.0}
+        visibility: {min: 0.6, max: 0.85}
+        read_noise_e: {min: 2.0, max: 6.0}
+        blur_sigma_px: {min: 0.8, max: 1.5}
     scientific_blue:
       light: {mode: monochrome}
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
@@ -67,9 +67,9 @@ dataset:
         wavelength_m: {min: 405.0e-9, max: 485.0e-9}
         center_dx_px: {min: -35, max: 35}
         center_dy_px: {min: -35, max: 35}
-        visibility: {min: 0.1, max: 0.5}
-        read_noise_e: {min: 15.0, max: 35.0}
-        blur_sigma_px: {min: 1.5, max: 2.5}
+        visibility: {min: 0.6, max: 0.8}
+        read_noise_e: {min: 3.0, max: 8.0}
+        blur_sigma_px: {min: 1.0, max: 2.0}
     cheap_microscope:
       light: {mode: white}
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
@@ -79,18 +79,18 @@ dataset:
         white_num_samples: 31
         center_dx_px: {min: -35, max: 35}
         center_dy_px: {min: -35, max: 35}
-        visibility: {min: 0.1, max: 0.4}
-        read_noise_e: {min: 20.0, max: 35.0}
-        blur_sigma_px: {min: 2.0, max: 3.0}
+        visibility: {min: 0.5, max: 0.75}
+        read_noise_e: {min: 5.0, max: 10.0}
+        blur_sigma_px: {min: 1.2, max: 2.5}
     precision_mono:
       light: {mode: monochrome}
       camera: {mode: gray}
       params:
         center_dx_px: {min: -30, max: 30}
         center_dy_px: {min: -30, max: 30}
-        visibility: {min: 0.2, max: 0.6}
-        read_noise_e: {min: 10.0, max: 30.0}
-        blur_sigma_px: {min: 1.0, max: 2.0}
+        visibility: {min: 0.7, max: 0.9}
+        read_noise_e: {min: 1.0, max: 5.0}
+        blur_sigma_px: {min: 0.5, max: 1.5}
 
 isp:
   tone_curve: gamma
@@ -113,15 +113,15 @@ params:
   refractive_index: {min: 1.0, max: 1.5}
   t0_m: {min: 0.0, max: 50.0e-9}
   phase_offset_rad: {min: 0.0, max: 6.28318}
-  visibility: {min: 0.1, max: 1.0}
+  visibility: {min: 0.5, max: 0.9}
   center_dx_px: {min: -35.0, max: 35.0}
   center_dy_px: {min: -35.0, max: 35.0}
   tilt_x: {min: -0.0003, max: 0.0003}
   tilt_y: {min: -0.0003, max: 0.0003}
-  read_noise_e: {min: 1.0, max: 35.0}
-  vignetting_strength: {min: 0.0, max: 0.4}
-  blur_sigma_px: {min: 0.5, max: 3.0}
-  photons_per_pixel: {min: 1500, max: 2500}
+  read_noise_e: {min: 1.0, max: 10.0}
+  vignetting_strength: {min: 0.0, max: 0.2}
+  blur_sigma_px: {min: 0.5, max: 2.5}
+  photons_per_pixel: {min: 2500, max: 5000}
   dark_offset: {min: 0.0, max: 0.0}
   saturation_level: {min: 1.0, max: 1.0}
   isp_auto_exposure: true

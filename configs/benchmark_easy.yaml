@@ -5,12 +5,12 @@ seed: 42
 image:
   width: 512
   height: 512
-  pixel_size_m: 5.0e-6
+  pixel_size_m: 10.0e-6
   bit_depth: 8
 
 dataset:
   name: "newton_rings_benchmark_easy"
-  description: "Easy benchmark (Full Scale) with centered rings (0px offset)"
+  description: "Ideal Easy benchmark: Large FOV, No Noise, No Blur, Centered"
   tracks: [srgb, raw]
   domains:
     industrial_sodium:
@@ -45,28 +45,28 @@ dataset:
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.2, 0.8, 1.0], apply_wb: true}
       params:
         wavelength_m: {min: 580.0e-9, max: 600.0e-9}
-        intensity_base: {min: 0.01, max: 0.02}
-        visibility: {min: 0.6, max: 1.0}
-        read_noise_e: {min: 1.0, max: 5.0}
-        blur_sigma_px: {min: 0.5, max: 1.0}
+        intensity_base: {min: 0.0, max: 0.0}
+        visibility: {min: 0.95, max: 1.0}
+        read_noise_e: {min: 0.1, max: 0.5}
+        blur_sigma_px: {min: 0.05, max: 0.1}
         isp_auto_exposure: true
     scientific_red:
       light: {mode: monochrome}
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
       params:
         wavelength_m: {min: 620.0e-9, max: 680.0e-9}
-        visibility: {min: 0.4, max: 0.9}
-        read_noise_e: {min: 3.0, max: 10.0}
-        blur_sigma_px: {min: 0.8, max: 1.5}
+        visibility: {min: 0.95, max: 1.0}
+        read_noise_e: {min: 0.1, max: 0.5}
+        blur_sigma_px: {min: 0.05, max: 0.1}
         isp_auto_exposure: true
     scientific_blue:
       light: {mode: monochrome}
       camera: {mode: rgb, sensor: bayer, wb_rgb: [1.0, 1.0, 1.0], apply_wb: true}
       params:
         wavelength_m: {min: 405.0e-9, max: 485.0e-9}
-        visibility: {min: 0.15, max: 0.6}
-        read_noise_e: {min: 5.0, max: 15.0}
-        blur_sigma_px: {min: 1.0, max: 1.8}
+        visibility: {min: 0.95, max: 1.0}
+        read_noise_e: {min: 0.1, max: 0.5}
+        blur_sigma_px: {min: 0.05, max: 0.1}
         isp_auto_exposure: true
     cheap_microscope:
       light: {mode: white}
@@ -75,11 +75,11 @@ dataset:
         white_center_wavelength_m: {min: 450.0e-9, max: 650.0e-9}
         white_fwhm_m: {min: 250.0e-9, max: 350.0e-9}
         white_num_samples: 31
-        intensity_base: {min: 0.02, max: 0.03}
-        visibility: {min: 0.3, max: 0.8}
-        read_noise_e: {min: 8.0, max: 15.0}
-        blur_sigma_px: {min: 1.2, max: 2.0}
-        vignetting_strength: {min: 0.1, max: 0.4}
+        intensity_base: {min: 0.0, max: 0.0}
+        visibility: {min: 0.95, max: 1.0}
+        read_noise_e: {min: 0.1, max: 0.5}
+        blur_sigma_px: {min: 0.05, max: 0.1}
+        vignetting_strength: {min: 0.0, max: 0.0}
         occlusion:
             probability: 0.0
             num_blobs: {min: 2, max: 5}
@@ -91,9 +91,9 @@ dataset:
       sensor: sCMOS
       params:
         wavelength_m: {min: 550.0e-9, max: 550.0e-9}
-        visibility: {min: 0.8, max: 1.0}
-        read_noise_e: {min: 0.5, max: 1.5}
-        blur_sigma_px: {min: 0.4, max: 0.6}
+        visibility: {min: 0.95, max: 1.0}
+        read_noise_e: {min: 0.1, max: 0.5}
+        blur_sigma_px: {min: 0.05, max: 0.1}
         isp_auto_exposure: true
 
 isp:
@@ -115,17 +115,17 @@ params:
   raw_pack_16bit: false
   curvature_radius_m: {min: 0.2, max: 1.0}
   refractive_index: {min: 1.0, max: 1.5}
-  t0_m: {min: 0.0, max: 50.0e-9}
-  phase_offset_rad: {min: 0.0, max: 6.28318}
-  visibility: {min: 0.1, max: 1.0}
+  t0_m: {min: 0.0, max: 0.0}
+  phase_offset_rad: {min: 0.0, max: 0.0}
+  visibility: {min: 0.95, max: 1.0}
   center_dx_px: {min: 0.0, max: 0.0}
   center_dy_px: {min: 0.0, max: 0.0}
-  tilt_x: {min: -0.00005, max: 0.00005}
-  tilt_y: {min: -0.00005, max: 0.00005}
-  read_noise_e: {min: 1.0, max: 15.0}
-  vignetting_strength: {min: 0.0, max: 0.2}
-  blur_sigma_px: {min: 0.5, max: 1.5}
-  photons_per_pixel: {min: 1500, max: 2500}
+  tilt_x: {min: 0.0, max: 0.0}
+  tilt_y: {min: 0.0, max: 0.0}
+  read_noise_e: {min: 0.1, max: 0.5}
+  vignetting_strength: {min: 0.0, max: 0.0}
+  blur_sigma_px: {min: 0.05, max: 0.1}
+  photons_per_pixel: {min: 5000, max: 10000}
   dark_offset: {min: 0.0, max: 0.0}
   saturation_level: {min: 1.0, max: 1.0}
   isp_auto_exposure: true

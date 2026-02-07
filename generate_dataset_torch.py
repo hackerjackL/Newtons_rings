@@ -57,10 +57,20 @@ def main() -> None:
     ensure_dir(out_dir / "labels")
     generate_dataset_once_then_split_torch(cfg, out_dir, device=args.device, dtype=args.dtype, micro_batch=int(args.micro_batch), compile=args.compile)
     tracks = list(dataset_tracks(cfg))
-    domains = ds.get("domains", None)
-    if isinstance(domains, dict) and domains:
+    
+    # Extract target range for manifest (Normalization parameters)
+    target_param = "curvature_radius_m"
+    params_cfg = cfg.get("params", {})
+    target_cfg = params_cfg.get(target_param, {})
+    if isinstance(target_cfg, dict) and "min" in target_cfg and "max" in target_cfg:
+        target_range = [float(target_cfg["min"]), float(target_cfg["max"])]
+    else:
+        target_range = [0.2, 1.0] # Fallback to default
+        
+    domains_data = ds.get("domains", None)
+    if isinstance(domains_data, dict) and domains_data:
         splits_manifest = {}
-        for domain_name, domain_cfg in domains.items():
+        for domain_name, domain_cfg in domains_data.items():
             if isinstance(domain_cfg, dict):
                 for split_type in ["train", "val", "test"]:
                     count = domain_cfg.get(split_type, 0)
@@ -73,7 +83,15 @@ def main() -> None:
             splits_manifest = {str(k): int(v) for k, v in named_splits.items()}
         else:
             splits_manifest = {"train": int(ds.get("num_train", 0)), "val": int(ds.get("num_val", 0)), "test": int(ds.get("num_test", 0))}
-    manifest = {"output_dir": str(out_dir).replace("\\", "/"), "tracks": tracks, "splits": splits_manifest, "version": "4.0-torch"}
+            
+    manifest = {
+        "output_dir": str(out_dir).replace("\\", "/"), 
+        "tracks": tracks, 
+        "splits": splits_manifest, 
+        "version": "4.0-torch",
+        "target_param": target_param,
+        "target_range": target_range
+    }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n[Done] Torch dataset generated at: {out_dir}")
 

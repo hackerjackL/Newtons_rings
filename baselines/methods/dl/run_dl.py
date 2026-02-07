@@ -4,7 +4,7 @@ import os
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, ConcatDataset
 from tqdm import tqdm
 import numpy as np
 import argparse
@@ -31,93 +31,137 @@ def set_seed(seed=42):
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
 
-def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3, pretrained=True, mode="rgb", use_physics=True, input_size=448, target_range=(0.2, 1.0), seed=42):
+def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3, pretrained=True, mode="rgb", use_physics=True, input_size=448, target_range=None, seed=42, save_dir=None):
     set_seed(seed)
     
     exp_name = f"{model_name}_{mode}_pt{int(pretrained)}_phy{int(use_physics)}"
     status = "Physics-Conditioned" if use_physics else "Pure Image"
     print(f"=== Running DL Baseline ({status}): {exp_name} (Seed: {seed}) ===")
     
+    transform = get_default_transforms(mode=mode, size=input_size)
+    
+    # Support multiple dataset roots (comma-separated)
+    roots = [r.strip() for r in dataset_root.split(",")]
+    
+    if len(roots) > 1:
+        print(f"--- Multi-Dataset Training Enabled: Loading {len(roots)} datasets ---")
+        train_list, val_list, test_list = [], [], []
+        
+        # Load the first dataset to establish the reference target_range
+        first_train = NewtonRingsDataset(roots[0], split="train", mode=mode, transform=transform, target_range=target_range)
+        resolved_target_range = first_train.target_range
+        train_list.append(first_train)
+        
+        # Load all other datasets using the SAME target_range for consistency
+        for r in roots[1:]:
+            train_list.append(NewtonRingsDataset(r, split="train", mode=mode, transform=transform, target_range=resolved_target_range))
+        
+        for r in roots:
+            val_list.append(NewtonRingsDataset(r, split="val", mode=mode, transform=transform, target_range=resolved_target_range))
+            test_list.append(NewtonRingsDataset(r, split="test", mode=mode, transform=transform, target_range=resolved_target_range))
+            
+        train_ds = ConcatDataset(train_list)
+        val_ds = ConcatDataset(val_list)
+        test_ds = ConcatDataset(test_list)
+    else:
+        # Standard Single-Dataset Training (Legacy/Default)
+        train_ds = NewtonRingsDataset(roots[0], split="train", mode=mode, transform=transform, target_range=target_range)
+        resolved_target_range = train_ds.target_range
+        val_ds = NewtonRingsDataset(roots[0], split="val", mode=mode, transform=transform, target_range=resolved_target_range)
+        test_ds = NewtonRingsDataset(roots[0], split="test", mode=mode, transform=transform, target_range=resolved_target_range)
+    
+    print(f"Using target_range: {resolved_target_range}")
+
     logger = BenchmarkLogger(
         project_root=os.path.join(os.path.dirname(__file__), "../../../"),
         name=exp_name,
-        config={"model": model_name, "epochs": epochs, "lr": lr, "mode": mode, "physics": use_physics, "input_size": input_size, "target_range": target_range, "seed": seed}
+        config={"model": model_name, "epochs": epochs, "lr": lr, "mode": mode, "physics": use_physics, "input_size": input_size, "target_range": resolved_target_range, "seed": seed},
+        save_dir=save_dir
     )
-    
-    transform = get_default_transforms(mode=mode, size=input_size)
-    # Pass target_range to Dataset
-    train_ds = NewtonRingsDataset(dataset_root, split="train", mode=mode, transform=transform, target_range=target_range)
-    val_ds = NewtonRingsDataset(dataset_root, split="val", mode=mode, transform=transform, target_range=target_range)
-    test_ds = NewtonRingsDataset(dataset_root, split="test", mode=mode, transform=transform, target_range=target_range)
     
     if len(train_ds) == 0: 
         print(f"No training data found in {dataset_root}")
         return
 
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=4)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=4)
-    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=4)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=4, pin_memory=True)
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=4, pin_memory=True)
+    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=4, pin_memory=True)
     
-    # Determine input channels dynamically
-    in_channels = 3
-    if mode in ["gray", "linear_gray"]:
-        in_channels = 1
-    elif mode == "raw":
-        if not pretrained:
-             dummy, _, _ = train_ds[0]
-             in_channels = dummy.shape[0]
-        else:
-             in_channels = 3 # Pretrained models expect 3
+    # Determine input channels dynamically from the dataset
+    dummy_img, _, _ = train_ds[0]
+    in_channels = dummy_img.shape[0]
+    print(f"Detected input channels: {in_channels} (Mode: {mode})")
 
     model = create_model(model_name, pretrained, in_channels=in_channels, use_physics=use_physics).to(DEVICE)
     
-    # Use AdamW for Transformers, Adam for others
-    if "swin" in model_name or "vit" in model_name:
-        optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
-    else:
-        optimizer = optim.Adam(model.parameters(), lr=lr)
+    # Adjust LR for sensitive models
+    if any(m in model_name for m in ["convnext", "swin", "vit"]):
+        lr = lr * 0.1
+        print(f"Lowering learning rate to {lr} for {model_name}")
+
+    # Use AdamW for all models (Academic standard)
+    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
         
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
+    # Standard Cosine Scheduler with Warmup (Academic standard)
+    # Warmup for first 5 epochs
+    warmup_epochs = 5
+    def lr_lambda(epoch):
+        if epoch < warmup_epochs:
+            return float(epoch + 1) / float(warmup_epochs)
+        return 0.5 * (1.0 + np.cos(np.pi * (epoch - warmup_epochs) / (epochs - warmup_epochs)))
+    
+    scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
     criterion = nn.SmoothL1Loss()
     
     best_loss = float('inf')
     best_path = os.path.join(logger.get_save_dir(), "best.pth")
     
-    t_min, t_max = target_range
+    t_min, t_max = resolved_target_range
     
     def denormalize(x):
         return x * (t_max - t_min) + t_min
 
-    def get_physics_vec(meta, h=448, w=448):
-        # Normalize wavelength (approx 400nm to 700nm)
+    def get_physics_vec(meta):
+        # Normalize wavelength (approx 300nm to 800nm)
         wave = (meta['wavelength'] - 300e-9) / (500e-9)
         # n_index is usually 1.0 to 1.8
         n_idx = (meta['n_index'] - 1.0) / 0.8
         
-        batch_size = wave.size(0)
-        p_map = torch.zeros((batch_size, 2, h, w), device=DEVICE, dtype=torch.float32)
-        p_map[:, 0, :, :] = wave.view(-1, 1, 1)
-        p_map[:, 1, :, :] = n_idx.view(-1, 1, 1)
-        return p_map
+        # Return as [B, 2] vector for feature-level fusion
+        return torch.stack([wave, n_idx], dim=1).to(DEVICE).float()
+
+    # Use Automatic Mixed Precision (AMP) for 2x speedup
+    scaler = torch.amp.GradScaler('cuda')
 
     for epoch in range(epochs):
         model.train()
         t_loss = 0
         for x, y, meta in tqdm(train_loader, desc=f"Ep {epoch+1} Train", leave=False):
-            x, y = x.to(DEVICE), y.to(DEVICE).unsqueeze(1)
-            
-            if model_name == "vit_b_16":
-                x = nn.functional.interpolate(x, size=(224, 224), mode='bilinear', align_corners=False)
+            x, y = x.to(DEVICE), y.to(DEVICE).unsqueeze(1).float()
+            # Normalized wavelength for MTL reconstruction loss
+            wave_gt = ((meta['wavelength'] - 300e-9) / (500e-9)).to(DEVICE).unsqueeze(1).float()
             
             optimizer.zero_grad()
-            if use_physics:
-                p = get_physics_vec(meta, x.size(2), x.size(3))
-                out = model(x, p)
-            else:
-                out = model(x)
-            loss = criterion(out, y)
-            loss.backward()
-            optimizer.step()
+            
+            with torch.amp.autocast('cuda'):
+                if use_physics:
+                    p = get_physics_vec(meta)
+                    out, pred_wave = model(x, p)
+                else:
+                    out, pred_wave = model(x)
+                
+                # Main Loss: Radius regression
+                loss_radius = criterion(out, y)
+                # Auxiliary Loss: Wavelength reconstruction (forces image feature quality)
+                loss_wave = criterion(pred_wave, wave_gt)
+                
+                # Academic Balance: loss = R_loss + 0.1 * Wave_loss
+                loss = loss_radius + 0.1 * loss_wave
+                
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+            
             t_loss += loss.item() * x.size(0)
         t_loss /= len(train_ds)
         scheduler.step()
@@ -127,16 +171,15 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
         preds, gts = [], []
         with torch.no_grad():
             for x, y, meta in tqdm(val_loader, desc="Val", leave=False):
-                x, y = x.to(DEVICE), y.to(DEVICE).unsqueeze(1)
+                x, y = x.to(DEVICE), y.to(DEVICE).unsqueeze(1).float()
                 
-                if model_name == "vit_b_16":
-                    x = nn.functional.interpolate(x, size=(224, 224), mode='bilinear', align_corners=False)
+                with torch.amp.autocast('cuda'):
+                    if use_physics:
+                        p = get_physics_vec(meta)
+                        out, _ = model(x, p)
+                    else:
+                        out, _ = model(x)
                 
-                if use_physics:
-                    p = get_physics_vec(meta, x.size(2), x.size(3))
-                    out = model(x, p)
-                else:
-                    out = model(x)
                 v_loss += criterion(out, y).item() * x.size(0)
                 preds.extend(denormalize(out.cpu().numpy().flatten()))
                 gts.extend(denormalize(y.cpu().numpy().flatten()))
@@ -158,16 +201,14 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
     preds, gts, domains = [], [], []
     with torch.no_grad():
         for x, y, meta in tqdm(test_loader, desc="Test"):
-            x = x.to(DEVICE)
+            x = x.to(DEVICE).float()
             
-            if model_name == "vit_b_16":
-                x = nn.functional.interpolate(x, size=(224, 224), mode='bilinear', align_corners=False)
-            
-            if use_physics:
-                p = get_physics_vec(meta, x.size(2), x.size(3))
-                out = model(x, p)
-            else:
-                out = model(x)
+            with torch.amp.autocast('cuda'):
+                if use_physics:
+                    p = get_physics_vec(meta)
+                    out, _ = model(x, p)
+                else:
+                    out, _ = model(x)
             preds.extend(denormalize(out.cpu().numpy().flatten()))
             gts.extend(denormalize(y.numpy().flatten()))
             domains.extend(meta['domain'])
@@ -185,9 +226,10 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
         "domains": domains,
         "config": {
             "model": model_name,
+            "mode": mode,
             "epochs": epochs,
             "use_physics": use_physics,
-            "target_range": target_range
+            "target_range": [float(x) for x in resolved_target_range]
         }
     }
     with open(os.path.join(logger.get_save_dir(), "test_results.json"), "w") as f:
@@ -200,7 +242,11 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Unified DL Baseline Runner for Newton's Rings")
     parser.add_argument("--root", type=str, required=True, help="Path to dataset root (e.g. runs/vis512_final_benchmark)")
-    parser.add_argument("--model", type=str, default="resnet18", choices=["resnet18", "efficientnet_b0", "mobilenet_v3", "vit_b_16", "swin_t", "mlp_mixer"], help="Model architecture")
+    parser.add_argument("--model", type=str, default="resnet18", choices=[
+        "resnet18", "resnet34", "efficientnet_b0", "mobilenet_v3", 
+        "shufflenet_v2", "mnasnet", "squeezenet", "densenet121", 
+        "convnext_tiny", "regnet_y_400mf", "vit_b_16", "swin_t", "mlp_mixer"
+    ], help="Model architecture")
     parser.add_argument("--epochs", type=int, default=20, help="Number of training epochs")
     parser.add_argument("--batch_size", type=int, default=16, help="Batch size")
     parser.add_argument("--lr", type=float, default=1e-3, help="Learning rate")
@@ -208,14 +254,16 @@ if __name__ == "__main__":
     parser.add_argument("--pretrained", action="store_true", default=True, help="Use pretrained ImageNet weights")
     parser.add_argument("--no_pretrained", action="store_false", dest="pretrained", help="Do not use pretrained weights")
     parser.add_argument("--use_physics", action="store_true", help="Enable Physics-Informed mode (input concatenation)")
-    parser.add_argument("--target_min", type=float, default=0.2, help="Minimum target value for normalization")
-    parser.add_argument("--target_max", type=float, default=1.0, help="Maximum target value for normalization")
+    parser.add_argument("--target_min", type=float, default=None, help="Minimum target value for normalization (overrides manifest)")
+    parser.add_argument("--target_max", type=float, default=None, help="Maximum target value for normalization (overrides manifest)")
     parser.add_argument("--save_dir", type=str, default=None, help="Optional custom save directory")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     
     args = parser.parse_args()
     
-    target_range = (args.target_min, args.target_max)
+    target_range = None
+    if args.target_min is not None and args.target_max is not None:
+        target_range = (args.target_min, args.target_max)
     
     run_dl_baseline(
         args.root, 
@@ -227,18 +275,6 @@ if __name__ == "__main__":
         pretrained=args.pretrained,
         use_physics=args.use_physics,
         target_range=target_range,
-        seed=args.seed
+        seed=args.seed,
+        save_dir=args.save_dir
     )
-    
-    # If save_dir is provided, move the results (compatible with old scripts)
-    if args.save_dir:
-        exp_name = f"{args.model}_{args.mode}_pt{int(args.pretrained)}_phy{int(args.use_physics)}"
-        src = os.path.join(os.path.dirname(__file__), "../../../runs", exp_name)
-        dst = args.save_dir
-        if os.path.exists(src):
-            import shutil
-            if os.path.exists(dst):
-                shutil.rmtree(dst)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.move(src, dst)
-            print(f"Moved results from {src} to {dst}")

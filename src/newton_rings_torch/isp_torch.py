@@ -75,7 +75,9 @@ def _gaussian_kernel_2d(sigma: float, device) -> torch.Tensor:
         k = torch.tensor([[1.0]], dtype=torch.float64, device=device)
         return k / torch.sum(k)
     s = float(sigma)
-    rad = max(1, int(torch.ceil(torch.tensor(3.0 * s)).item()))
+    # Use a fixed radius for stability and to avoid Graph Breaks if compiled.
+    # Radius of 15 is plenty for typical sharpening kernels.
+    rad = 15
     x = torch.arange(-rad, rad + 1, dtype=torch.float64, device=device)
     xx, yy = torch.meshgrid(x, x, indexing="xy")
     k = torch.exp(-(xx * xx + yy * yy) / (2.0 * s * s))

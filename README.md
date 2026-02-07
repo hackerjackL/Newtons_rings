@@ -1,70 +1,98 @@
-# Newtons_rings
+# Newtons_rings: Physics-Based Simulation and Benchmark for Optical Metrology
 
-**Newtons_rings** is a high-fidelity, physics-based simulation engine and benchmark suite for optical Newton's rings analysis. It bridges the gap between physical optics and computer vision, enabling the development and evaluation of algorithms for precision optical metrology.
+**Newtons_rings** is a physics-informed simulation engine and benchmarking suite designed for measuring the curvature radius of Newton's rings. This project provides a standardized framework to evaluate classical algorithms, Machine Learning (ML), and Deep Learning (DL) models under various experimental conditions.
 
-## Features
+---
 
-*   **Physics-Based Rendering (L0-L2 Model)**: Simulates the complete imaging pipeline from wave optics interference (L0) to optical aberrations (L1) and sensor noise/ISP (L2).
-*   **Multi-Domain Support**: Generates data across diverse domains, including monochromatic industrial setups, broadband microscopic views, and high-precision scientific instruments.
-*   **Benchmark Suite**: Includes comprehensive baselines ranging from classical template matching to modern Deep Learning (ResNet, ViT) and Machine Learning approaches.
-*   **Highly Configurable**: Fully controlled via YAML configuration files to simulate various physical parameters (Curvature $R$, Wavelength $\lambda$, Noise levels).
+## 🚀 Environment Setup
 
-## Quick Start
+This project is optimized for high-performance computing environments (e.g., 64-core CPU + 48GB VRAM).
 
-### 1. Installation
+1.  **Clone the Repository**:
+    ```bash
+    git clone https://github.com/luohaowen/Newtons_rings.git
+    cd Newtons_rings
+    ```
+2.  **Install Dependencies**:
+    ```bash
+    conda create -n luohaowen python=3.10
+    conda activate luohaowen
+    pip install -r requirements.txt
+    ```
+
+---
+
+## 🛠️ Core Workflow
+
+The benchmark workflow consists of four stages: data generation, classical verification, ML/DL matrix testing, and result summarization.
+
+### 1. Data Generation
+Generate synthetic datasets using a PyTorch-accelerated physics engine. Three difficulty levels are provided:
+
+*   **Easy**: Ideal conditions (no offset, low noise).
+*   **Medium**: Includes ±35px center offsets to test translation invariance.
+*   **Hard**: Includes ±50px offsets, high noise (30e-), and 35% random occlusion.
 
 ```bash
-# Clone the repository
-git clone https://github.com/yourusername/Newtons_rings.git
-cd Newtons_rings
-
-# Install dependencies
-pip install -r requirements.txt
+# Generate Hard dataset using CUDA acceleration
+python generate_dataset_torch.py --config configs/benchmark_hard.yaml --device cuda --micro_batch 64
 ```
 
-### 2. Generate a Small Dataset
-
-To verify the installation, generate a small dataset using the easy configuration:
+### 2. Classical Methods
+Evaluate traditional interferometry algorithms (e.g., FTP, Phase-shifting, Wavelet) under various perturbations.
 
 ```bash
-python generate_dataset_torch.py --config configs/benchmark_easy.yaml --output_dir out/_debug_easy --num_train 10 --num_val 0 --num_test 0
+# Run all classical experiments for the Medium level
+python run_all_classical.py --level medium
 ```
 
-### 3. Run a Baseline
-
-Run a simple classical template matching baseline on the generated data:
+### 3. Machine Learning (ML) Matrix
+Perform a cross-evaluation of 8 feature extractors (HOG, LBP, FFT, Polar, etc.) and 5 regressors (XGB, SVR, RF, etc.).
 
 ```bash
-python baselines/run_baseline.py \
-    --method classical \
-    --data_root out/_debug_easy \
-    --output_dir results/test_run
+# Run ML matrix in parallel (Optimized for 64 cores: 4 workers x 5 threads)
+python run_all_ml_matrix.py --level hard
 ```
 
-## Documentation
+### 4. Deep Learning (DL) Training
+Train 12 lightweight architectures (ResNet, EfficientNet, Swin, ViT, etc.) using **Multi-Task Learning (MTL)** and **Physics Feature Fusion**.
 
-Detailed documentation is available in the `docs/` directory:
+```bash
+# Train DL models in parallel (Optimized for 48GB VRAM: 2 concurrent tasks)
+python run_all_dl_matrix.py --level hard
+```
 
-*   [**Physical Theory**](docs/theory.md): Details of the L0-L2 simulation model and wave optics formulas.
-*   [**Software Architecture**](docs/architecture.md): Overview of the codebase structure and modules.
-*   [**Dataset Specification**](docs/dataset.md): Explanation of output formats, label fields, and configurations.
-*   [**Benchmark Guide**](docs/benchmark.md): Instructions for running and extending the benchmark algorithms.
+---
 
-## Citation
+## 📊 Evaluation and Summarization
 
-If you use this code for your research, please cite:
+After running experiments, generate a comprehensive summary table (MAPE, R2 Score, etc.):
 
+```bash
+# Summarize results for the Hard level
+python summarize_results.py --level hard
+```
+Results are saved as `all_results_summary.csv` in the corresponding `runs/benchmark_[level]/` directory.
+
+---
+
+## 🔬 Experimental Insights
+
+Based on benchmark results across three difficulty levels:
+1.  **Sensitivity of Classical Methods**: Traditional algorithms are highly sensitive to center offsets, with error rates increasing significantly when the fringe center deviates from the image center.
+2.  **Robustness of Convolutional Networks**: DL models exhibit strong translation invariance, maintaining high precision (MAPE < 2%) even with large center offsets.
+3.  **Impact of Occlusion**: In "Hard" scenarios with 35% occlusion, DL models utilizing MTL (wavelength reconstruction) and physics priors demonstrate the ability to infer global curvature from partial fringe patterns.
+
+---
+
+## 📝 Citation and License
+
+If you use this project in your research, please cite:
 ```bibtex
-@misc{newtonsrings2025,
-  author = {Project Contributors},
-  title = {Newtons_rings: A High-Fidelity Physics Simulation Engine},
-  year = {2025},
-  publisher = {GitHub},
-  journal = {GitHub repository},
-  howpublished = {\url{https://github.com/yourusername/Newtons_rings}}
+@article{newtonsrings2026,
+  title={Bridging Physics and AI: A Robust Benchmark for Newton's Rings Metrology},
+  author={Luo, Haowen},
+  year={2026}
 }
 ```
-
-## License
-
 This project is licensed under the MIT License.

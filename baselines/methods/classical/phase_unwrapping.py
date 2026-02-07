@@ -107,72 +107,106 @@ def phase_unwrapping_analysis(img, wavelength, n_index, pixel_size):
     nr = np.bincount(r_int.ravel())
     profile = tbin / (nr + 1e-9)
     
-    # Find peaks in profile
-    from scipy.signal import find_peaks
-    peaks, _ = find_peaks(profile, distance=5, prominence=0.05)
+    # 1. Advanced Preprocessing
+    # Remove background trend
+    from scipy.ndimage import gaussian_filter1d
+    trend = gaussian_filter1d(profile, sigma=len(profile)//10)
+    sig = profile - trend
     
-    # Peaks correspond to m = 0, 1, 2... or 0.5, 1.5...
-    # r_m^2 = m * R * lambda / n
+    # Normalize signal to [0, 1] for robust peak detection
+    sig = (sig - np.min(sig)) / (np.max(sig) - np.min(sig) + 1e-9)
+    
+    # Find peaks in profile (Bright fringes)
+    from scipy.signal import find_peaks
+    # Distance: roughly the spacing of rings. Newton rings get closer as r increases.
+    # min_peak_dist should be small enough to catch outer rings.
+    min_peak_dist = max(3, len(profile) // 200)
+    peaks, _ = find_peaks(sig, distance=min_peak_dist, prominence=0.1)
+    
     if len(peaks) < 3:
         return np.nan
         
     r_peaks = peaks * pixel_size
     r2 = r_peaks**2
-    m = np.arange(len(r2))
     
-    # Linear fit r2 vs m
-    # slope = R * lambda / n
-    # R = slope * n / lambda
-    if len(m) > 1:
-        slope, _ = np.polyfit(m, r2, 1)
-        R_est = slope * n_index / wavelength
-        return R_est
+    # Newton's rings: r_m^2 = (m + offset) * R * lambda / n
+    # We don't know the exact order 'm' of the first detected peak.
+    # We search for the best offset that minimizes the linear fitting error.
+    best_r2_val = -np.inf
+    best_R = np.nan
+    
+    # Try different order offsets (classical order ambiguity resolution)
+    # Increase range to handle large FOV (more rings)
+    for offset in range(0, 50):
+        m = np.arange(len(r2)) + offset
+        # Linear fit: r2 = slope * m
+        # We use a forced-through-zero fit or a standard fit? 
+        # Standard fit is safer as it handles potential air gap t0.
+        slope, intercept = np.polyfit(m, r2, 1)
         
-    return np.nan
+        # Calculate R^2 of this fit to find the most physical order assignment
+        preds = slope * m + intercept
+        ss_res = np.sum((r2 - preds)**2)
+        ss_tot = np.sum((r2 - np.mean(r2))**2)
+        r_squared = 1 - (ss_res / (ss_tot + 1e-12))
+        
+        if r_squared > best_r2_val:
+            best_r2_val = r_squared
+            best_R = slope * n_index / wavelength
 
-def run_baseline(dataset_root, split="test", save_dir="runs/classical_phase"):
-    print(f"Running Phase Unwrapping Baseline on {split} set...")
+    return best_R
+
+def run_baseline(dataset_root, split="test", save_dir="runs/classical_phase", mode="rgb", use_physics=True):
+    print(f"Running Phase Unwrapping Baseline on {split} set (Mode: {mode}, Physics: {use_physics})...")
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     
-    dataset = NewtonRingsDataset(dataset_root, split=split, mode="rgb")
-    
+    dataset = NewtonRingsDataset(dataset_root, split=split, mode=mode)
     y_true, y_pred, domains = [], [], []
     
     for i in tqdm(range(len(dataset))):
         img, target, meta = dataset[i]
+        
+        # Determine wavelength and n_index based on use_physics
+        wavelength = meta['wavelength'] if use_physics else 550e-9
+        n_index = meta['n_index'] if use_physics else 1.0
+        
         val = phase_unwrapping_analysis(
             np.array(img),
-            meta['wavelength'],
-            meta['n_index'],
+            wavelength,
+            n_index,
             meta['pixel_size']
         )
-        if np.isfinite(val) and val > 0:
+        if np.isfinite(val) and 0.01 < val < 100:
             y_pred.append(val)
             y_true.append(meta['target_m'])
             domains.append(meta['domain'])
             
-    y_true = np.array(y_true)
-    y_pred = np.array(y_pred)
-    domains = np.array(domains)
-    
+    y_true, y_pred, domains = np.array(y_true), np.array(y_pred), np.array(domains)
+    if len(y_pred) == 0:
+        print("No valid predictions.")
+        return
+
     metrics = calculate_metrics(y_true, y_pred)
     print_metrics(metrics)
     
-    # Save
     results = {
-        "method": "Phase Unwrapping (Radial Peak)",
+        "method": "phase",
+        "mode": mode,
+        "use_physics": use_physics,
         "metrics": metrics
     }
-    with open(save_dir / "metrics.json", "w") as f:
+    with open(save_dir / f"metrics_{mode}.json", "w") as f:
         json.dump(results, f, indent=4)
-        
-    plot_scatter(y_true, y_pred, domains, str(save_dir), "Phase Unwrapping")
+    plot_scatter(y_true, y_pred, domains, str(save_dir), f"Phase Unwrapping ({mode}, Physics={use_physics})")
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", required=True)
+    parser.add_argument("--dataset_root", required=True)
     parser.add_argument("--split", default="test")
+    parser.add_argument("--mode", default="rgb", choices=["rgb", "raw"])
+    parser.add_argument("--save_dir", default="runs/classical_phase")
+    parser.add_argument("--use_physics", action="store_true", help="Use sample-specific wavelength and n_index")
     args = parser.parse_args()
-    run_baseline(args.root, args.split)
+    run_baseline(args.dataset_root, args.split, args.save_dir, args.mode, args.use_physics)
