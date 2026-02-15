@@ -15,12 +15,22 @@ from baselines.common.dataset import NewtonRingsDataset
 from benchmark.metrics import calculate_metrics, print_metrics
 from benchmark.plotting import plot_scatter
 
-def extract_radial_profile(img, center_x, center_y):
+from joblib import Parallel, delayed
+import torch
+
+def extract_radial_profile(img_np, center_x, center_y):
     """Extract radial mean profile from 2D image."""
-    if img.ndim == 3:
-        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    if img_np.ndim == 3 and img_np.shape[0] < 5:
+        # CHW -> HWC
+        img_np = img_np.transpose(1, 2, 0)
+        
+    if img_np.max() <= 1.01:
+        img_np = (img_np * 255).clip(0, 255).astype(np.uint8)
+
+    if img_np.ndim == 3:
+        gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY).astype(np.float32)
     else:
-        gray = img.astype(np.float32)
+        gray = img_np.astype(np.float32)
         
     h, w = gray.shape
     y, x = np.ogrid[:h, :w]
@@ -102,6 +112,15 @@ def ftp_analysis(profile, wavelength, n_index, pixel_size):
     except Exception:
         return np.nan
 
+def process_single_image(img_np, wavelength, n_index, pixel_size, center_x, center_y):
+    """Worker function for FTP analysis."""
+    try:
+        profile = extract_radial_profile(img_np, center_x, center_y)
+        val = ftp_analysis(profile, wavelength, n_index, pixel_size)
+        return val
+    except Exception:
+        return np.nan
+
 def run_baseline(dataset_root, split="test", save_dir="runs/classical_ftp", mode="rgb", use_physics=True):
     print(f"Running FTP Baseline on {split} set (Mode: {mode}, Physics: {use_physics})...")
     save_dir = Path(save_dir)
@@ -110,22 +129,47 @@ def run_baseline(dataset_root, split="test", save_dir="runs/classical_ftp", mode
     dataset = NewtonRingsDataset(dataset_root, split=split, mode=mode)
     y_true, y_pred, domains = [], [], []
     
-    for i in tqdm(range(len(dataset))):
+    tasks = []
+    print(f"Loading and converting {len(dataset)} images to numpy...")
+    for i in tqdm(range(len(dataset)), desc="Preparing Tasks"):
         img, target, meta = dataset[i]
         
         # Determine wavelength and n_index based on use_physics
         wavelength = meta['wavelength'] if use_physics else 550e-9
         n_index = meta['n_index'] if use_physics else 1.0
         
-        profile = extract_radial_profile(np.array(img), meta['center_x'], meta['center_y'])
-        val = ftp_analysis(profile, wavelength, n_index, meta['pixel_size'])
-        
-        if np.isfinite(val) and 0.01 < val < 100:
-            y_pred.append(val)
-            y_true.append(meta['target_m'])
-            domains.append(meta['domain'])
+        if torch.is_tensor(img):
+            img_np = img.detach().cpu().numpy()
+        else:
+            img_np = np.asarray(img)
             
-    y_true, y_pred, domains = np.array(y_true), np.array(y_pred), np.array(domains)
+        tasks.append((
+            img_np,
+            wavelength,
+            n_index,
+            meta['pixel_size'],
+            meta['center_x'],
+            meta['center_y']
+        ))
+        y_true.append(meta['target_m'])
+        domains.append(meta['domain'])
+        
+    print(f"Processing {len(tasks)} images using joblib parallel...")
+    num_workers = max(1, os.cpu_count() // 4)
+    
+    y_pred_all = Parallel(n_jobs=num_workers, backend="loky")(
+        delayed(process_single_image)(*task) for task in tqdm(tasks, desc="FTP Analysis")
+    )
+    
+    # Filter valid results
+    final_y_true, final_y_pred, final_domains = [], [], []
+    for val, t, d in zip(y_pred_all, y_true, domains):
+        if np.isfinite(val) and 0.01 < val < 100:
+            final_y_pred.append(val)
+            final_y_true.append(t)
+            final_domains.append(d)
+            
+    y_true, y_pred, domains = np.array(final_y_true), np.array(final_y_pred), np.array(final_domains)
     if len(y_pred) == 0:
         print("No valid predictions.")
         return
@@ -142,6 +186,15 @@ def run_baseline(dataset_root, split="test", save_dir="runs/classical_ftp", mode
     with open(save_dir / f"metrics_{mode}.json", "w") as f:
         json.dump(results, f, indent=4)
     plot_scatter(y_true, y_pred, domains, str(save_dir), f"FTP ({mode}, Physics={use_physics})")
+
+def fourier_analysis(img, wavelength, n_index, pixel_size, center_x=None, center_y=None):
+    """Convenience wrapper for FTP analysis on images."""
+    if center_x is None or center_y is None:
+        h, w = img.shape[:2]
+        center_x, center_y = w / 2.0, h / 2.0
+    
+    profile = extract_radial_profile(img, center_x, center_y)
+    return ftp_analysis(profile, wavelength, n_index, pixel_size)
 
 if __name__ == "__main__":
     import argparse

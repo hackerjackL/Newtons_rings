@@ -3,13 +3,14 @@ import os
 import sys
 import cv2
 import json
+import torch
 import pandas as pd
 import numpy as np
 from tqdm import tqdm
 from pathlib import Path
 from datetime import datetime
 from sklearn.linear_model import HuberRegressor, RANSACRegressor
-from concurrent.futures import ProcessPoolExecutor
+from joblib import Parallel, delayed
 
 # Add project root to path to import common modules
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../")))
@@ -17,21 +18,23 @@ from baselines.common.dataset import NewtonRingsDataset
 from benchmark.metrics import calculate_metrics, print_metrics
 from benchmark.plotting import plot_scatter, plot_residuals, plot_domain_comparison
 
-def process_single_image(args):
+def process_single_image(img_np, wavelength, n_index, pixel_size, center_x, center_y):
     """
     Worker function for Hough Transform using Polar Unwrapping (Classic Optical Method).
     """
-    img, wavelength, n_index, pixel_size, center_x, center_y = args
+    if img_np.ndim == 3 and img_np.shape[0] < 5:
+        # CHW -> HWC
+        img_np = img_np.transpose(1, 2, 0)
     
-    if not isinstance(img, np.ndarray):
-        img = np.array(img)
+    if img_np.max() <= 1.01:
+        img_np = (img_np * 255).clip(0, 255).astype(np.uint8)
         
-    h, w = img.shape[:2]
+    h, w = img_np.shape[:2]
     
-    if img.ndim == 3:
-        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    if img_np.ndim == 3:
+        gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
     else:
-        gray = img
+        gray = img_np
         
     # 1. Normalize and Enhance
     if gray.dtype != np.uint8:
@@ -108,15 +111,22 @@ def run_baseline(dataset_root, split="test", save_dir="runs/classical_hough", mo
     y_true, y_pred, domains = [], [], []
     
     tasks = []
-    for i in range(len(dataset)):
+    print(f"Loading and converting {len(dataset)} images to numpy...")
+    for i in tqdm(range(len(dataset)), desc="Preparing Tasks"):
         img, target, meta = dataset[i]
         
         # Determine wavelength and n_index based on use_physics
         wavelength = meta['wavelength'] if use_physics else 550e-9
         n_index = meta['n_index'] if use_physics else 1.0
         
+        # Convert to numpy in main process to avoid pickling tensors
+        if torch.is_tensor(img):
+            img_np = img.detach().cpu().numpy()
+        else:
+            img_np = np.asarray(img)
+            
         tasks.append((
-            np.array(img), 
+            img_np, 
             wavelength, 
             n_index, 
             meta['pixel_size'],
@@ -126,9 +136,12 @@ def run_baseline(dataset_root, split="test", save_dir="runs/classical_hough", mo
         y_true.append(meta['target_m'])
         domains.append(meta.get("domain", "unknown"))
         
-    print(f"Processing {len(tasks)} images using multi-processing...")
-    with ProcessPoolExecutor(max_workers=os.cpu_count()) as executor:
-        y_pred = list(tqdm(executor.map(process_single_image, tasks), total=len(tasks)))
+    print(f"Processing {len(tasks)} images using joblib parallel...")
+    num_workers = max(1, os.cpu_count() // 4) # Be more conservative
+    
+    y_pred = Parallel(n_jobs=num_workers, backend="loky")(
+        delayed(process_single_image)(*task) for task in tqdm(tasks, desc="Hough Analysis")
+    )
         
     y_true = np.array(y_true)
     y_pred = np.array(y_pred)

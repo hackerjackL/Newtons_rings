@@ -257,7 +257,7 @@ def save_results_torch(task: Dict[str, Any]) -> None:
         "params_flat": flat_sample, 
         "params": unflatten(flat_sample), 
         "sim_params": sim_params, 
-        "ring_radii_px": compute_ring_radii_px(sim_params, pixel_size_m=meta["image"]["pixel_size_m"], m_max=30)
+        "ring_radii_px": compute_ring_radii_px(sim_params, pixel_size_m=float(sim_params.get("pixel_size_m", meta["image"]["pixel_size_m"])), m_max=30)
     }
     
     label["domains"] = domains_from_sim_params(sim_params, image_rel=label["image"])
@@ -268,7 +268,7 @@ def save_results_torch(task: Dict[str, Any]) -> None:
     r_px_min = float(cons.get("r_px_min", 0.0))
     r_px_max = float(cons.get("r_px_max", 0.48 * min(sim_params["image_height"], sim_params["image_width"])))
     m_max_t4 = int(cons.get("m_max", 40))
-    ring_axes = compute_ring_radii_px_axes(sim_params, pixel_size_m=meta["image"]["pixel_size_m"], m_max=m_max_t4)
+    ring_axes = compute_ring_radii_px_axes(sim_params, pixel_size_m=float(sim_params.get("pixel_size_m", meta["image"]["pixel_size_m"])), m_max=m_max_t4)
     rings_in_fov = []
     for rr in ring_axes["rings"]:
         r_eq = float(rr.get("r_eq_px", -1.0))

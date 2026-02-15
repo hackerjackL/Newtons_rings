@@ -187,8 +187,17 @@ class SeparateScaler:
         if physics_dim > 0 and X.shape[1] > physics_dim:
             # Assume physics features are the last N columns
             self.img_scaler.fit(X[:, :-physics_dim])
-            self.phy_scaler.fit(X[:, -physics_dim:])
-            self.has_physics = True
+            
+            # Check if physics features are constant
+            phy_data = X[:, -physics_dim:]
+            if np.all(np.std(phy_data, axis=0) < 1e-9):
+                # Constant physics features (like in ideal dataset)
+                # Don't scale them, just keep as is
+                self.has_physics = False
+                self.img_scaler.fit(X) # Re-fit on everything or just keep image scaler
+            else:
+                self.phy_scaler.fit(phy_data)
+                self.has_physics = True
         else:
             self.img_scaler.fit(X)
             self.has_physics = False

@@ -17,22 +17,24 @@ from baselines.common.dataset import NewtonRingsDataset
 from benchmark.metrics import calculate_metrics, print_metrics
 from benchmark.plotting import plot_scatter, plot_residuals
 
-def phase_unwrapping_analysis(img, wavelength, n_index, pixel_size):
+from joblib import Parallel, delayed
+import torch
+
+def phase_unwrapping_analysis(img_np, wavelength, n_index, pixel_size):
     """
     Estimate Curvature Radius using Radial Peak Counting (1D Phase Analysis).
-    
-    Note: While named 'phase_unwrapping', this implementation specifically uses
-    radial fringe counting which is robust for rotationally symmetric Newton's rings.
-    Full 2D phase unwrapping is less stable for single interferograms without carrier frequency.
-    
-    Theory: Phase phi(r) = (2 * pi / lambda) * n * (r^2 / 2R)
-    Unwrapped phase map should be quadratic.
     """
-    # Preprocess
-    if img.ndim == 3:
-        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    if img_np.ndim == 3 and img_np.shape[0] < 5:
+        # CHW -> HWC
+        img_np = img_np.transpose(1, 2, 0)
+        
+    if img_np.max() <= 1.01:
+        img_np = (img_np * 255).clip(0, 255).astype(np.uint8)
+
+    if img_np.ndim == 3:
+        gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
     else:
-        gray = img
+        gray = img_np
         
     if gray.dtype == np.uint16 or gray.dtype == np.float32 or gray.dtype == np.float64:
         # Robust normalization for 16-bit or float input
@@ -156,6 +158,14 @@ def phase_unwrapping_analysis(img, wavelength, n_index, pixel_size):
 
     return best_R
 
+def process_single_image(img_np, wavelength, n_index, pixel_size):
+    """Worker function for phase unwrapping analysis."""
+    try:
+        val = phase_unwrapping_analysis(img_np, wavelength, n_index, pixel_size)
+        return val
+    except Exception:
+        return np.nan
+
 def run_baseline(dataset_root, split="test", save_dir="runs/classical_phase", mode="rgb", use_physics=True):
     print(f"Running Phase Unwrapping Baseline on {split} set (Mode: {mode}, Physics: {use_physics})...")
     save_dir = Path(save_dir)
@@ -164,25 +174,45 @@ def run_baseline(dataset_root, split="test", save_dir="runs/classical_phase", mo
     dataset = NewtonRingsDataset(dataset_root, split=split, mode=mode)
     y_true, y_pred, domains = [], [], []
     
-    for i in tqdm(range(len(dataset))):
+    tasks = []
+    print(f"Loading and converting {len(dataset)} images to numpy...")
+    for i in tqdm(range(len(dataset)), desc="Preparing Tasks"):
         img, target, meta = dataset[i]
         
         # Determine wavelength and n_index based on use_physics
         wavelength = meta['wavelength'] if use_physics else 550e-9
         n_index = meta['n_index'] if use_physics else 1.0
         
-        val = phase_unwrapping_analysis(
-            np.array(img),
+        if torch.is_tensor(img):
+            img_np = img.detach().cpu().numpy()
+        else:
+            img_np = np.asarray(img)
+            
+        tasks.append((
+            img_np,
             wavelength,
             n_index,
             meta['pixel_size']
-        )
+        ))
+        y_true.append(meta['target_m'])
+        domains.append(meta['domain'])
+        
+    print(f"Processing {len(tasks)} images using joblib parallel...")
+    num_workers = max(1, os.cpu_count() // 4)
+    
+    y_pred_all = Parallel(n_jobs=num_workers, backend="loky")(
+        delayed(process_single_image)(*task) for task in tqdm(tasks, desc="Phase Analysis")
+    )
+    
+    # Filter valid results
+    final_y_true, final_y_pred, final_domains = [], [], []
+    for val, t, d in zip(y_pred_all, y_true, domains):
         if np.isfinite(val) and 0.01 < val < 100:
-            y_pred.append(val)
-            y_true.append(meta['target_m'])
-            domains.append(meta['domain'])
+            final_y_pred.append(val)
+            final_y_true.append(t)
+            final_domains.append(d)
             
-    y_true, y_pred, domains = np.array(y_true), np.array(y_pred), np.array(domains)
+    y_true, y_pred, domains = np.array(final_y_true), np.array(final_y_pred), np.array(final_domains)
     if len(y_pred) == 0:
         print("No valid predictions.")
         return

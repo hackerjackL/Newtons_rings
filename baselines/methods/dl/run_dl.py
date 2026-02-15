@@ -31,12 +31,11 @@ def set_seed(seed=42):
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
 
-def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3, pretrained=True, mode="rgb", use_physics=True, input_size=448, target_range=None, seed=42, save_dir=None):
+def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3, pretrained=True, mode="rgb", input_size=448, target_range=None, seed=42, save_dir=None):
     set_seed(seed)
     
-    exp_name = f"{model_name}_{mode}_pt{int(pretrained)}_phy{int(use_physics)}"
-    status = "Physics-Conditioned" if use_physics else "Pure Image"
-    print(f"=== Running DL Baseline ({status}): {exp_name} (Seed: {seed}) ===")
+    exp_name = f"{model_name}_{mode}_pt{int(pretrained)}_decoupled"
+    print(f"=== Running DL Baseline (Physics-Decoupled): {exp_name} (Seed: {seed}) ===")
     
     transform = get_default_transforms(mode=mode, size=input_size)
     
@@ -48,34 +47,34 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
         train_list, val_list, test_list = [], [], []
         
         # Load the first dataset to establish the reference target_range
-        first_train = NewtonRingsDataset(roots[0], split="train", mode=mode, transform=transform, target_range=target_range)
+        first_train = NewtonRingsDataset(roots[0], split="train", mode=mode, transform=transform, target_range=target_range, image_size=input_size)
         resolved_target_range = first_train.target_range
         train_list.append(first_train)
         
         # Load all other datasets using the SAME target_range for consistency
         for r in roots[1:]:
-            train_list.append(NewtonRingsDataset(r, split="train", mode=mode, transform=transform, target_range=resolved_target_range))
+            train_list.append(NewtonRingsDataset(r, split="train", mode=mode, transform=transform, target_range=resolved_target_range, image_size=input_size))
         
         for r in roots:
-            val_list.append(NewtonRingsDataset(r, split="val", mode=mode, transform=transform, target_range=resolved_target_range))
-            test_list.append(NewtonRingsDataset(r, split="test", mode=mode, transform=transform, target_range=resolved_target_range))
+            val_list.append(NewtonRingsDataset(r, split="val", mode=mode, transform=transform, target_range=resolved_target_range, image_size=input_size))
+            test_list.append(NewtonRingsDataset(r, split="test", mode=mode, transform=transform, target_range=resolved_target_range, image_size=input_size))
             
         train_ds = ConcatDataset(train_list)
         val_ds = ConcatDataset(val_list)
         test_ds = ConcatDataset(test_list)
     else:
         # Standard Single-Dataset Training (Legacy/Default)
-        train_ds = NewtonRingsDataset(roots[0], split="train", mode=mode, transform=transform, target_range=target_range)
+        train_ds = NewtonRingsDataset(roots[0], split="train", mode=mode, transform=transform, target_range=target_range, image_size=input_size)
         resolved_target_range = train_ds.target_range
-        val_ds = NewtonRingsDataset(roots[0], split="val", mode=mode, transform=transform, target_range=resolved_target_range)
-        test_ds = NewtonRingsDataset(roots[0], split="test", mode=mode, transform=transform, target_range=resolved_target_range)
+        val_ds = NewtonRingsDataset(roots[0], split="val", mode=mode, transform=transform, target_range=resolved_target_range, image_size=input_size)
+        test_ds = NewtonRingsDataset(roots[0], split="test", mode=mode, transform=transform, target_range=resolved_target_range, image_size=input_size)
     
     print(f"Using target_range: {resolved_target_range}")
 
     logger = BenchmarkLogger(
         project_root=os.path.join(os.path.dirname(__file__), "../../../"),
         name=exp_name,
-        config={"model": model_name, "epochs": epochs, "lr": lr, "mode": mode, "physics": use_physics, "input_size": input_size, "target_range": resolved_target_range, "seed": seed},
+        config={"model": model_name, "epochs": epochs, "lr": lr, "mode": mode, "decoupled": True, "input_size": input_size, "target_range": resolved_target_range, "seed": seed},
         save_dir=save_dir
     )
     
@@ -92,7 +91,16 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
     in_channels = dummy_img.shape[0]
     print(f"Detected input channels: {in_channels} (Mode: {mode})")
 
-    model = create_model(model_name, pretrained, in_channels=in_channels, use_physics=use_physics).to(DEVICE)
+    if "fno" in model_name:
+         from baselines.common.fno_model import FNO2d
+         # Increase modes to capture higher frequency interference fringes
+         # modes1=32, modes2=32 for better spectral resolution
+         model = FNO2d(modes1=32, modes2=32, width=64, in_channels=in_channels).to(DEVICE)
+         # FNO needs a smaller learning rate and longer warmup
+         lr = lr * 0.1
+         print(f"FNO Detected: Setting modes to 32 and lowering learning rate to {lr}")
+    else:
+        model = create_model(model_name, pretrained, in_channels=in_channels, output_dim=1).to(DEVICE)
     
     # Adjust LR for sensitive models
     if any(m in model_name for m in ["convnext", "swin", "vit"]):
@@ -119,19 +127,32 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
     t_min, t_max = resolved_target_range
     
     def denormalize(x):
-        return x * (t_max - t_min) + t_min
+        # xi_min, xi_max = 2.0, 6.0
+        log_xi = x * (6.0 - 2.0) + 2.0
+        return 10**log_xi
 
     def get_physics_vec(meta):
-        # Normalize wavelength (approx 300nm to 800nm)
+        # The core physical invariant for Newton's Rings is: xi = (R * lambda) / d^2
+        # where R is curvature, lambda is wavelength, d is pixel size.
+        # We want the model to learn the relationship between image patterns and this invariant.
+        
+        # Instead of late fusion, we will provide the 'scale factor' (d^2 / lambda)
+        # to help the model decode the physical R from the visual pattern.
+        
+        # Normalized wavelength (approx 300nm to 800nm)
         wave = (meta['wavelength'] - 300e-9) / (500e-9)
         # n_index is usually 1.0 to 1.8
         n_idx = (meta['n_index'] - 1.0) / 0.8
         
-        # Return as [B, 2] vector for feature-level fusion
-        return torch.stack([wave, n_idx], dim=1).to(DEVICE).float()
+        # EFFECTIVE pixel size (accounting for the actual scale applied in dataset)
+        eff_pix = meta['pixel_size'] / meta['effective_scale']
+        pix_norm = (eff_pix - 1.0e-6) / (49.0e-6)
+        
+        return torch.stack([wave, n_idx, pix_norm], dim=1).to(DEVICE).float()
 
-    # Use Automatic Mixed Precision (AMP) for 2x speedup
-    scaler = torch.amp.GradScaler('cuda')
+    # Use Automatic Mixed Precision (AMP) for 2x speedup (Disabled for FNO due to complex grad support)
+    use_amp = "fno" not in model_name
+    scaler = torch.amp.GradScaler('cuda', enabled=use_amp)
 
     for epoch in range(epochs):
         model.train()
@@ -143,24 +164,26 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
             
             optimizer.zero_grad()
             
-            with torch.amp.autocast('cuda'):
-                if use_physics:
-                    p = get_physics_vec(meta)
-                    out, pred_wave = model(x, p)
-                else:
-                    out, pred_wave = model(x)
+            with torch.amp.autocast('cuda', enabled=use_amp):
+                p_gt = get_physics_vec(meta) # Target for reconstruction [B, 3]
                 
-                # Main Loss: Radius regression
+                # Decoupled Architecture: AI only sees the image
+                out, pred_p = model(x)
+                
+                # Main Loss: xi regression
                 loss_radius = criterion(out, y)
-                # Auxiliary Loss: Wavelength reconstruction (forces image feature quality)
-                loss_wave = criterion(pred_wave, wave_gt)
+                # Auxiliary Loss: Physics reconstruction
+                loss_physics = criterion(pred_p, p_gt)
                 
-                # Academic Balance: loss = R_loss + 0.1 * Wave_loss
-                loss = loss_radius + 0.1 * loss_wave
+                loss = loss_radius + 0.1 * loss_physics
                 
-            scaler.scale(loss).backward()
-            scaler.step(optimizer)
-            scaler.update()
+            if use_amp:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
             
             t_loss += loss.item() * x.size(0)
         t_loss /= len(train_ds)
@@ -174,15 +197,24 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
                 x, y = x.to(DEVICE), y.to(DEVICE).unsqueeze(1).float()
                 
                 with torch.amp.autocast('cuda'):
-                    if use_physics:
-                        p = get_physics_vec(meta)
-                        out, _ = model(x, p)
-                    else:
-                        out, _ = model(x)
+                    out, _ = model(x)
                 
                 v_loss += criterion(out, y).item() * x.size(0)
-                preds.extend(denormalize(out.cpu().numpy().flatten()))
-                gts.extend(denormalize(y.cpu().numpy().flatten()))
+                
+                # Calculate MAPE based on R, not xi
+                pred_xi = denormalize(out.detach().cpu().numpy().flatten())
+                gt_xi = denormalize(y.cpu().numpy().flatten())
+                
+                # Convert back to R for MAPE calculation: R = xi_scaled * n * (d')^2 / lambda
+                # where d' = d / effective_scale
+                pix = meta['pixel_size'].numpy() / meta['effective_scale'].numpy()
+                wave = meta['wavelength'].numpy()
+                n_idx = meta['n_index'].numpy()
+                pred_r = pred_xi * n_idx * (pix**2) / wave
+                gt_r = gt_xi * n_idx * (pix**2) / wave
+                
+                preds.extend(pred_r.tolist())
+                gts.extend(gt_r.tolist())
         v_loss /= len(val_ds)
         metrics = calculate_metrics(gts, preds)
         
@@ -204,13 +236,21 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
             x = x.to(DEVICE).float()
             
             with torch.amp.autocast('cuda'):
-                if use_physics:
-                    p = get_physics_vec(meta)
-                    out, _ = model(x, p)
-                else:
-                    out, _ = model(x)
-            preds.extend(denormalize(out.cpu().numpy().flatten()))
-            gts.extend(denormalize(y.numpy().flatten()))
+                out, _ = model(x)
+            # Calculate MAPE based on R, not xi
+            pred_xi = denormalize(out.detach().cpu().numpy().flatten())
+            gt_xi = denormalize(y.numpy().flatten())
+            
+            # Convert back to R for MAPE calculation: R = xi_scaled * n * (d')^2 / lambda
+            # where d' = d / effective_scale
+            pix = meta['pixel_size'].numpy() / meta['effective_scale'].numpy()
+            wave = meta['wavelength'].numpy()
+            n_idx = meta['n_index'].numpy()
+            pred_r = pred_xi * n_idx * (pix**2) / wave
+            gt_r = gt_xi * n_idx * (pix**2) / wave
+            
+            preds.extend(pred_r.tolist())
+            gts.extend(gt_r.tolist())
             domains.extend(meta['domain'])
 
     results = calculate_metrics(gts, preds)
@@ -228,7 +268,7 @@ def run_dl_baseline(dataset_root, model_name, epochs=20, batch_size=16, lr=1e-3,
             "model": model_name,
             "mode": mode,
             "epochs": epochs,
-            "use_physics": use_physics,
+            "decoupled": True,
             "target_range": [float(x) for x in resolved_target_range]
         }
     }
@@ -245,7 +285,8 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=str, default="resnet18", choices=[
         "resnet18", "resnet34", "efficientnet_b0", "mobilenet_v3", 
         "shufflenet_v2", "mnasnet", "squeezenet", "densenet121", 
-        "convnext_tiny", "regnet_y_400mf", "vit_b_16", "swin_t", "mlp_mixer"
+        "convnext_tiny", "regnet_y_400mf", "vit_b_16", "swin_t", "mlp_mixer",
+        "fno"
     ], help="Model architecture")
     parser.add_argument("--epochs", type=int, default=20, help="Number of training epochs")
     parser.add_argument("--batch_size", type=int, default=16, help="Batch size")
@@ -253,7 +294,6 @@ if __name__ == "__main__":
     parser.add_argument("--mode", type=str, default="rgb", help="Data mode: rgb, gray, linear_rgb, raw")
     parser.add_argument("--pretrained", action="store_true", default=True, help="Use pretrained ImageNet weights")
     parser.add_argument("--no_pretrained", action="store_false", dest="pretrained", help="Do not use pretrained weights")
-    parser.add_argument("--use_physics", action="store_true", help="Enable Physics-Informed mode (input concatenation)")
     parser.add_argument("--target_min", type=float, default=None, help="Minimum target value for normalization (overrides manifest)")
     parser.add_argument("--target_max", type=float, default=None, help="Maximum target value for normalization (overrides manifest)")
     parser.add_argument("--save_dir", type=str, default=None, help="Optional custom save directory")
@@ -273,7 +313,6 @@ if __name__ == "__main__":
         lr=args.lr,
         mode=args.mode, 
         pretrained=args.pretrained,
-        use_physics=args.use_physics,
         target_range=target_range,
         seed=args.seed,
         save_dir=args.save_dir

@@ -1,0 +1,79 @@
+# ==============================================================================
+# NEWTON'S RINGS - IDEAL BENCHMARK CONFIGURATION (V1.0)
+# Purpose: Prove algorithm correctness under perfect physical conditions.
+# ==============================================================================
+
+version: 4
+output_dir: out/benchmark_ideal
+seed: 42
+
+image:
+  width: 512
+  height: 512
+  pixel_size_m: 13.422e-6
+  bit_depth: 8
+
+dataset:
+  name: "newton_rings_ideal"
+  description: "Perfect rings, no noise, no offset, single wavelength."
+  tracks: [srgb, raw]
+  save_layer: "L2"
+  domains:
+    ideal_domain:
+      train: 4000
+      val: 500
+      test: 500
+      policy: iid
+
+  domain_overrides:
+    ideal_domain:
+      light: {mode: monochrome}
+      camera: {mode: rgb, sensor: bayer}
+      params:
+        wavelength_m: {min: 589.3e-9, max: 589.3e-9} # Fixed Sodium
+        refractive_index: {min: 1.0, max: 1.0}       # Air
+        curvature_radius_m: {min: 0.2, max: 3.0}     # Full range
+        center_dx_px: {min: 0.0, max: 0.0}           # Perfect center
+        center_dy_px: {min: 0.0, max: 0.0}           # Perfect center
+        visibility: {min: 1.0, max: 1.0}             # Max contrast
+        read_noise_e: {min: 0.0, max: 0.0}           # No noise
+        blur_sigma_px: {min: 0.0, max: 0.0}          # Perfectly sharp
+        vignetting_strength: {min: 0.0, max: 0.0}    # No shading
+
+isp:
+  tone_curve: srgb
+  gamma: 2.2
+
+light:
+  mode: monochrome
+
+optics:
+  psf_model: gaussian
+
+camera:
+  mode: rgb
+  sensor: bayer
+  tone_curve: srgb
+
+params:
+  raw_pack_16bit: true
+  curvature_radius_m: {min: 0.2, max: 3.0}
+  refractive_index: {min: 1.0, max: 1.0}
+  t0_m: {min: 0.0, max: 0.0}
+  phase_offset_rad: {min: 0.0, max: 0.0}
+  visibility: {min: 1.0, max: 1.0}
+  center_dx_px: {min: 0.0, max: 0.0}
+  center_dy_px: {min: 0.0, max: 0.0}
+  tilt_x: {min: 0.0, max: 0.0}
+  tilt_y: {min: 0.0, max: 0.0}
+  read_noise_e: {min: 0.0, max: 0.0}
+  vignetting_strength: {min: 0.0, max: 0.0}
+  blur_sigma_px: {min: 0.0, max: 0.0}
+  photons_per_pixel: {min: 5000, max: 5000}
+  dark_offset: {min: 0.0, max: 0.0}
+  saturation_level: {min: 1.0, max: 1.0}
+  isp_auto_exposure: false
+  camera_apply_ccm: false
+
+sampling:
+  method: random

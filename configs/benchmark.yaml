@@ -1,0 +1,110 @@
+version: 4
+output_dir: out/benchmark_20k
+seed: 42
+
+image:
+  width: 512
+  height: 512
+  pixel_size_m: 13.422e-6
+  bit_depth: 8
+
+dataset:
+  name: "newton_rings_pro_benchmark_20k"
+  description: "20,000 samples | Hybrid Strategy: Clean + Robust + Digital Twin"
+  tracks: [srgb]
+  save_layer: "L2"
+  domains:
+    digital_twin_400x:
+      train: 8000
+      val: 1000
+      test: 1000
+      policy: iid
+    robust_scientific:
+      train: 4800
+      val: 600
+      test: 600
+      policy: iid
+    clean_physical:
+      train: 3200
+      val: 400
+      test: 400
+      policy: iid
+
+  domain_overrides:
+    digital_twin_400x:
+      light: {mode: monochrome}
+      camera: {mode: rgb, sensor: bayer}
+      params:
+        wavelength_m: {min: 589.3e-9, max: 589.3e-9}
+        refractive_index: {min: 1.0, max: 1.0}
+        curvature_radius_m: {min: 0.8, max: 2.5}
+        center_dx_px: {min: -30, max: 30}
+        center_dy_px: {min: -30, max: 30}
+        visibility: {min: 0.7, max: 0.9}
+        read_noise_e: {min: 1.0, max: 5.0}
+        blur_sigma_px: {min: 0.5, max: 1.5}
+        vignetting_strength: {min: 0.1, max: 0.3}
+    robust_scientific:
+      light: {mode: monochrome}
+      camera: {mode: rgb, sensor: bayer}
+      params:
+        wavelength_m: {min: 450e-9, max: 700e-9}
+        refractive_index: {min: 1.0, max: 1.5}
+        curvature_radius_m: {min: 0.2, max: 3.0}
+        center_dx_px: {min: -100, max: 100}
+        center_dy_px: {min: -100, max: 100}
+        visibility: {min: 0.5, max: 0.8}
+        read_noise_e: {min: 5.0, max: 15.0}
+        blur_sigma_px: {min: 1.0, max: 3.0}
+        vignetting_strength: {min: 0.2, max: 0.5}
+    clean_physical:
+      light: {mode: monochrome}
+      camera: {mode: rgb, sensor: bayer}
+      params:
+        wavelength_m: {min: 500e-9, max: 600e-9}
+        refractive_index: {min: 1.0, max: 1.0}
+        curvature_radius_m: {min: 0.5, max: 2.0}
+        center_dx_px: {min: -5, max: 5}
+        center_dy_px: {min: -5, max: 5}
+        visibility: {min: 0.9, max: 1.0}
+        read_noise_e: {min: 0.0, max: 1.0}
+        blur_sigma_px: {min: 0.0, max: 0.5}
+        vignetting_strength: {min: 0.0, max: 0.0}
+
+isp:
+  tone_curve: gamma
+  gamma: 2.2
+
+light:
+  mode: monochrome
+
+optics:
+  psf_model: gaussian
+
+camera:
+  mode: rgb
+  sensor: bayer
+  tone_curve: gamma
+
+params:
+  raw_pack_16bit: false
+  curvature_radius_m: {min: 0.2, max: 3.0}
+  refractive_index: {min: 1.0, max: 1.5}
+  t0_m: {min: 0.0, max: 50.0e-9}
+  phase_offset_rad: {min: 0.0, max: 6.28318}
+  visibility: {min: 0.5, max: 0.9}
+  center_dx_px: {min: -100.0, max: 100.0}
+  center_dy_px: {min: -100.0, max: 100.0}
+  tilt_x: {min: -0.0003, max: 0.0003}
+  tilt_y: {min: -0.0003, max: 0.0003}
+  read_noise_e: {min: 1.0, max: 15.0}
+  vignetting_strength: {min: 0.0, max: 0.5}
+  blur_sigma_px: {min: 0.5, max: 3.0}
+  photons_per_pixel: {min: 2500, max: 5000}
+  dark_offset: {min: 0.0, max: 0.0}
+  saturation_level: {min: 1.0, max: 1.0}
+  isp_auto_exposure: true
+  camera_apply_ccm: false
+
+sampling:
+  method: random

@@ -102,9 +102,13 @@ class NewtonRingsSimulatorTorch:
         # Optimized Grid Generation (Cached)
         xx, yy = self._get_grid(h, w)
         
+        pixel_size = self._get_param_tensor(params, "pixel_size_m", float(self.image.pixel_size_m))
+        if pixel_size.ndim > 0:
+            pixel_size = pixel_size.view(-1, 1, 1)
+
         # Scalar logic for render() (mostly non-batched)
-        dx_m = (xx - cx) * float(self.image.pixel_size_m)
-        dy_m = (yy - cy) * float(self.image.pixel_size_m)
+        dx_m = (xx - cx) * pixel_size
+        dy_m = (yy - cy) * pixel_size
         
         wavelength_m = self._get_param_tensor(params, "wavelength_m")
         n = self._get_param_tensor(params, "refractive_index")
@@ -261,7 +265,10 @@ class NewtonRingsSimulatorTorch:
         def _view(t): return t.view(-1, 1, 1) if t.ndim > 0 else t
         cx, cy = _view(cx), _view(cy)
         
-        pixel_size = float(self.image.pixel_size_m)
+        pixel_size = self._get_param_tensor(params, "pixel_size_m", float(self.image.pixel_size_m))
+        if pixel_size.ndim > 0:
+            pixel_size = pixel_size.view(-1, 1, 1)
+            
         dx_m = (xx - cx) * pixel_size
         dy_m = (yy - cy) * pixel_size
         
