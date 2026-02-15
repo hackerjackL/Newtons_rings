@@ -22,6 +22,7 @@ datasets/
 *.npz
 out/
 runs/
+sn-article-template/
 results/
 # Large files
 
