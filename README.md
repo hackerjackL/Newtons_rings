@@ -85,14 +85,5 @@ Based on benchmark results across three difficulty levels:
 
 ---
 
-## 📝 Citation and License
 
-If you use this project in your research, please cite:
-```bibtex
-@article{newtonsrings2026,
-  title={Bridging Physics and AI: A Robust Benchmark for Newton's Rings Metrology},
-  author={Luo, Haowen},
-  year={2026}
-}
-```
 This project is licensed under the MIT License.
