@@ -1,12 +1,22 @@
-# Newtons_rings: Physics-Based Simulation and Benchmark for Optical Metrology
+# Physics-Informed Computational Metrology for Newton's Rings
 
-**Newtons_rings** is a physics-informed simulation engine and benchmarking suite designed for measuring the curvature radius of Newton's rings. This project provides a standardized framework to evaluate classical algorithms, Machine Learning (ML), and Deep Learning (DL) models under various experimental conditions.
+**A Benchmark and Observability Analysis**
 
----
+## 📖 Introduction
+This project introduces a **physics-informed computational imaging framework** and a rigorous **benchmarking protocol** for Newton's rings metrology. By bridging the gap between deterministic wave-optics laws and stochastic data-driven learning, we address critical challenges in micro-nanoscale metrology, including spectral decoherence, geometric non-axiality, and stochastic-hardware coupling.
+
+Our approach integrates a differentiable wave-optics forward model with a sensor-aware degradation pipeline, enabling end-to-end gradient-based inference. Extensive evaluations demonstrate that embedding physical inductive biases significantly enhances the robustness of deep learning models, particularly in low-observability regimes.
+
+## ✨ Key Features
+- **Physics-Informed Simulation**: A PyTorch-accelerated differentiable engine that models wave interference, optical propagation, and sensor physics.
+- **Multi-Level Benchmark**:
+    - **Ideal Track**: Theoretical observability limits.
+    - **Hybrid-20k Track**: Large-scale synthetic-real pairs with geometric and spectral perturbations.
+- **Comprehensive Evaluation**: Standardized evaluation of Classical algorithms (FTP, Hough, Phase Unwrapping), Machine Learning (SVR, Ridge), and Deep Learning (ResNet, Swin, ViT, FNO) models.
 
 ## 🚀 Environment Setup
 
-This project is optimized for high-performance computing environments (e.g., 64-core CPU + 48GB VRAM).
+This project is optimized for high-performance computing environments.
 
 1.  **Clone the Repository**:
     ```bash
@@ -15,75 +25,43 @@ This project is optimized for high-performance computing environments (e.g., 64-
     ```
 2.  **Install Dependencies**:
     ```bash
-    conda create -n luohaowen python=3.10
-    conda activate luohaowen
+    conda create -n myenv python=3.10
+    conda activate myenv
     pip install -r requirements.txt
     ```
 
----
-
 ## 🛠️ Core Workflow
 
-The benchmark workflow consists of four stages: data generation, classical verification, ML/DL matrix testing, and result summarization.
+The benchmark workflow consists of three main stages:
 
 ### 1. Data Generation
-Generate synthetic datasets using a PyTorch-accelerated physics engine. Three difficulty levels are provided:
+Generate the benchmark dataset using the PyTorch-accelerated physics engine.
+```bash
+# Generate the Hybrid-20k dataset (default config)
+python generate_dataset_torch.py --config configs/benchmark.yaml --device cuda
+```
+*Note: This will generate the dataset in `out/benchmark_20k`.*
 
-*   **Easy**: Ideal conditions (no offset, low noise).
-*   **Medium**: Includes ±35px center offsets to test translation invariance.
-*   **Hard**: Includes ±50px offsets, high noise (30e-), and 35% random occlusion.
+### 2. Benchmarking
+Run the standardized evaluation matrix. This script automatically handles:
+- **Deep Learning (DL)**: ViT, Swin Transformer, ResNet, FNO (Physics-Decoupled).
+- **Machine Learning (ML)**: SVR, Ridge (with Combo features).
+- **Classical Methods**: FTP, Hough Transform, Phase Unwrapping.
 
 ```bash
-# Generate Hard dataset using CUDA acceleration
-python generate_dataset_torch.py --config configs/benchmark_hard.yaml --device cuda --micro_batch 64
+# Run the final matrix experiments (Sequential execution for safety)
+python run_final_matrix.py
 ```
+*Note: Results are saved to `runs/final_matrix_20k`.*
 
-### 2. Classical Methods
-Evaluate traditional interferometry algorithms (e.g., FTP, Phase-shifting, Wavelet) under various perturbations.
+### 3. Evaluation and Summarization
+Summarize the results into a comprehensive report (CSV/JSON).
 
 ```bash
-# Run all classical experiments for the Medium level
-python run_all_classical.py --level medium
+# Summarize results from the run directory
+python summarize_final_matrix.py --run_dir runs/final_matrix_20k
 ```
 
-### 3. Machine Learning (ML) Matrix
-Perform a cross-evaluation of 8 feature extractors (HOG, LBP, FFT, Polar, etc.) and 5 regressors (XGB, SVR, RF, etc.).
 
-```bash
-# Run ML matrix in parallel (Optimized for 64 cores: 4 workers x 5 threads)
-python run_all_ml_matrix.py --level hard
-```
-
-### 4. Deep Learning (DL) Training
-Train 12 lightweight architectures (ResNet, EfficientNet, Swin, ViT, etc.) using **Multi-Task Learning (MTL)** and **Physics Feature Fusion**.
-
-```bash
-# Train DL models in parallel (Optimized for 48GB VRAM: 2 concurrent tasks)
-python run_all_dl_matrix.py --level hard
-```
-
----
-
-## 📊 Evaluation and Summarization
-
-After running experiments, generate a comprehensive summary table (MAPE, R2 Score, etc.):
-
-```bash
-# Summarize results for the Hard level
-python summarize_results.py --level hard
-```
-Results are saved as `all_results_summary.csv` in the corresponding `runs/benchmark_[level]/` directory.
-
----
-
-## 🔬 Experimental Insights
-
-Based on benchmark results across three difficulty levels:
-1.  **Sensitivity of Classical Methods**: Traditional algorithms are highly sensitive to center offsets, with error rates increasing significantly when the fringe center deviates from the image center.
-2.  **Robustness of Convolutional Networks**: DL models exhibit strong translation invariance, maintaining high precision (MAPE < 2%) even with large center offsets.
-3.  **Impact of Occlusion**: In "Hard" scenarios with 35% occlusion, DL models utilizing MTL (wavelength reconstruction) and physics priors demonstrate the ability to infer global curvature from partial fringe patterns.
-
----
-
-
+## 📄 License
 This project is licensed under the MIT License.
